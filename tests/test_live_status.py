@@ -17,7 +17,7 @@ class FakeApi:
         self.machine_id, self.plex_token, self.media_server, self.has_sab = 'machine', 'x', 'Plex', True
         self.servers = {'movie': {1: {'name': 'radarr', 'is4k': False, 'default': True}},
                         'tv': {1: {'name': 'sonarr', 'is4k': False, 'default': True}}}
-        self.seasons, self.down = [], set()
+        self.seasons, self.down, self.releases = [], set(), []
         self.requests, self.movie = {}, {'id': 7, 'hasFile': False, 'isAvailable': True}
         self.queue, self.slots, self.history, self.grabs = [], [], [], []
         self.episodes, self.on_plex, self.leaves = [], False, []
@@ -39,7 +39,8 @@ class FakeApi:
             return self.requests[int(path.split('/')[1])]
         if path.startswith('tv/'):
             return {'name': 'A Show', 'firstAirDate': '2020-01-01', 'mediaInfo': {'seasons': self.seasons}}
-        return {'title': 'Tom & Jerry', 'releaseDate': '2024-01-01', 'posterPath': '/p.jpg'}
+        return {'title': 'Tom & Jerry', 'releaseDate': '2024-01-01', 'posterPath': '/p.jpg',
+                'releases': {'results': [{'iso_3166_1': 'US', 'release_dates': self.releases}]}}
 
     def arr_get(self, kind, server, path, **query):
         if (kind, server) in self.down:
@@ -332,6 +333,33 @@ class EngineCase(unittest.TestCase):
         self.assertEqual(services.servers['movie'][3]['url'], 'http://radarr:7878/r')
         self.assertEqual(services.telegram, {'token': 't', 'chat': '-1', 'thread': 9})
         self.assertEqual((services.media_server, services.has_sab), ('Jellyfin', False))
+
+    def test_released_title_is_not_called_unreleased_when_radarr_lags(self):
+        day = lambda offset: ls.datetime.fromtimestamp(self.now + offset * 86400, ls.timezone.utc).strftime('%Y-%m-%dT00:00:00.000Z')
+        self.api.movie.update(isAvailable=False, status='announced')
+        self.api.releases = [{'type': 4, 'release_date': day(-1)}]
+        self.api.add(1)
+        self.step()
+        self.assertNotIn('Not out yet', self.api.texts()[-1])
+        self.assertIn('It is out, but Radarr does not have the release date yet', self.api.texts()[-1])
+        # Radarr catches up and searches.
+        self.api.movie['isAvailable'] = True
+        self.step()
+        self.assertIn('looking for a release', self.api.texts()[-1])
+
+    def test_theater_only_release_is_still_not_out(self):
+        self.api.movie.update(isAvailable=False, status='inCinemas')
+        self.api.releases = [{'type': 3, 'release_date': '2020-01-01T00:00:00.000Z'}]
+        self.api.add(1)
+        self.step()
+        self.assertIn('still in theaters', self.api.texts()[-1])
+
+    def test_upcoming_date_comes_from_tmdb_when_radarr_has_none(self):
+        self.api.movie.update(isAvailable=False)
+        self.api.releases = [{'type': 4, 'release_date': '2099-03-05T00:00:00.000Z'}]
+        self.api.add(1)
+        self.step()
+        self.assertIn('Not out yet: home release Mar 5', self.api.texts()[-1])
 
     def test_removed_request_closes_its_card(self):
         self.api.add(1)

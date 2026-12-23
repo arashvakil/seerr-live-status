@@ -35,7 +35,8 @@ GRAB_LOOKUP_SECONDS = 1800      # before Radarr/Sonarr list a new download
 SLOW_LIBRARY_SECONDS = 900
 REPOST_SECONDS = 6 * 3600       # an old card is far up the channel: post a new one
 
-WAITING = {'searching', 'no_release', 'unreleased'}
+WAITING = {'searching', 'no_release', 'unreleased', 'held'}
+HOME_RELEASES = (4, 5, 6)       # TMDB release types: digital, physical, TV
 ACTIVE = {'queued', 'paused', 'stalled', 'downloading', 'unpacking', 'importing', 'library', 'retrying'}
 CLOSED = {'ready', 'declined', 'removed'}
 
@@ -56,6 +57,13 @@ def number(value):
         return float(value)
     except (TypeError, ValueError):
         return 0.0
+
+
+def home_release_dates(info):
+    """Every digital, physical or TV release date TMDB lists, through Seerr's movie details."""
+    countries = (info.get('releases') or {}).get('results') or []
+    dates = [parse_time(d.get('release_date')) for c in countries for d in c.get('release_dates') or [] if d.get('type') in HOME_RELEASES]
+    return sorted(d for d in dates if d)
 
 
 def clock_seconds(value):
@@ -120,7 +128,7 @@ def classify(facts):
     if facts.get('seerr_available') and not total:
         return 'ready'
     if not facts.get('released', True):
-        return 'unreleased'
+        return 'held' if facts.get('out_now') else 'unreleased'
     return 'no_release' if facts.get('waiting_seconds', 0) >= NO_RELEASE_SECONDS else 'searching'
 
 
@@ -185,6 +193,7 @@ def render(stage, facts):
             'searching': '🔎 Approved, looking for a release',
             'no_release': '🔎 No release found yet. Still watching for one',
             'unreleased': f"🗓 Not out yet{esc(facts.get('release_note') or '')}",
+            'held': f"⏸ It is out, but Radarr {esc(facts.get('held_reason') or 'is not searching for it yet')}\nTo get it now, search for it in Radarr",
             'queued': '⏳ Waiting in the download queue',
             'paused': '⏸ Download paused',
             'stalled': '🐢 Download stalled, waiting for sources',
@@ -459,9 +468,17 @@ class Engine:
         facts.update(total=1, have=int(bool(movie.get('hasFile'))), released=movie.get('isAvailable', True),
                      downloads=self.downloads('movie', records, grabs, snap))
         if not facts['released']:
-            dates = [t for t in (parse_time(movie.get('digitalRelease')), parse_time(movie.get('physicalRelease'))) if t and t > self.clock()]
-            if dates:
-                day = datetime.fromtimestamp(min(dates), timezone.utc)
+            # Radarr can lag TMDB by days on a new title, so its word alone is not enough.
+            now = self.clock()
+            radarr = [t for t in (parse_time(movie.get('digitalRelease')), parse_time(movie.get('physicalRelease'))) if t]
+            tmdb = home_release_dates(self.api.seerr(f"movie/{request['media']['tmdbId']}"))
+            upcoming = sorted(t for t in radarr if t > now) or [t for t in tmdb if t > now]
+            if any(t <= now for t in radarr + tmdb):
+                facts['out_now'] = True
+                if not radarr:
+                    facts['held_reason'] = 'does not have the release date yet, so it is not searching'
+            elif upcoming:
+                day = datetime.fromtimestamp(upcoming[0], timezone.utc)
                 facts['release_note'] = f": home release {day:%b} {day.day}"
             elif movie.get('status') == 'inCinemas':
                 facts['release_note'] = ': still in theaters'

@@ -14,7 +14,7 @@ class FakeApi:
 
     def __init__(self):
         self.telegram = {'token': 't', 'chat': '-1001', 'thread': None}
-        self.machine_id, self.plex_token, self.media_server, self.has_sab = 'machine', 'x', 'Plex', True
+        self.plex_token, self.media_server, self.has_sab = 'x', 'Plex', True
         self.servers = {'movie': {1: {'name': 'radarr', 'is4k': False, 'default': True}},
                         'tv': {1: {'name': 'sonarr', 'is4k': False, 'default': True}}}
         self.seasons, self.down, self.releases = [], set(), []
@@ -127,7 +127,7 @@ class EngineCase(unittest.TestCase):
         self.assertNotIn('updates live', final)
         self.assertNotIn('WEBDL', ''.join(self.api.texts()))
         self.assertEqual(self.api.sent[-1][1]['reply_parameters']['message_id'], 1)
-        self.assertIn('%2Flibrary%2Fmetadata%2F55', str(self.api.sent[-1][1]['reply_markup']))
+        self.assertNotIn('reply_markup', self.api.sent[-1][1])   # links open Telegram's own browser
         self.assertEqual(self.engine.state['cards'], {})
 
     def test_requests_open_at_install_stay_quiet_until_they_move(self):
@@ -309,21 +309,13 @@ class EngineCase(unittest.TestCase):
         self.assertFalse(self.step())
         self.assertEqual(len(self.api.sent), 1)
 
-    def test_jellyfin_show_waits_for_seerr_and_drops_a_refused_link(self):
+    def test_jellyfin_show_waits_for_seerr(self):
         self.api.media_server, self.api.plex_token = 'Jellyfin', ''
         self.api.episodes = [{'id': 1, 'seasonNumber': 1, 'episodeNumber': 1, 'hasFile': True, 'monitored': True, 'airDateUtc': '2020-01-01T00:00:00Z'}]
         self.api.add(1, kind='tv', seasons=[{'seasonNumber': 1}])
-        self.api.requests[1]['media']['mediaUrl'] = 'http://jellyfin:8096/x'
         self.step()
         self.assertIn('waiting for Jellyfin', self.api.texts()[-1])
         self.api.seasons = [{'seasonNumber': 1, 'status': 5}]
-        original = self.api.send
-
-        def refuse_button(method, **body):
-            if body.get('reply_markup'):
-                raise ls.ApiError('telegram', 400, 'Wrong HTTP URL')
-            return original(method, **body)
-        self.api.send = refuse_button
         self.step()
         self.assertIn('is ready on Jellyfin', self.api.texts()[-1])
         self.assertEqual(self.engine.state['cards'], {})

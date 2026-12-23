@@ -352,10 +352,10 @@ class Services:
         self.servers = {kind: self.arr_servers(name) for kind, name in (('movie', 'radarr'), ('tv', 'sonarr'))}
         kind = self.seerr('settings/public').get('mediaServerType')
         self.media_server = {1: 'Plex', 2: 'Jellyfin', 3: 'Emby'}.get(kind, 'your media server')
-        self.plex_token, self.machine_id = '', None
+        self.plex_token = ''
         if kind == 1:
             plex = self.seerr('settings/plex')
-            self.plex_token, self.machine_id = self.env.get('PLEX_TOKEN', ''), plex.get('machineId')
+            self.plex_token = self.env.get('PLEX_TOKEN', '')
             self.plex_url = (self.env.get('PLEX_URL') or
                              f"{'https' if plex.get('useSsl') else 'http'}://{plex.get('ip')}:{plex.get('port')}").rstrip('/')
         self.loaded = self.clock()
@@ -489,7 +489,6 @@ class Engine:
                  'seerr_available': request['status'] == 5 or (kind == 'movie' and media.get('status' + suffix) == 5)}
         if request['status'] in (3, 4):
             return facts
-        card['media_url'] = media.get('mediaUrl' + suffix)
         server = self.server_for(kind, media.get('serviceId' + suffix), bool(suffix))
         if server is None:
             return facts
@@ -663,21 +662,8 @@ class Engine:
                 card['gone'] = True   # someone deleted the card: leave it deleted
 
     def announce(self, card, stage, facts):
-        url = card.get('media_url')
-        if card.get('plex_key') and self.api.machine_id:
-            path = urllib.parse.quote(f"/library/metadata/{card['plex_key']}", safe='')
-            url = f'https://app.plex.tv/desktop/#!/server/{self.api.machine_id}/details?key={path}'
-        body = {**self.target(), 'text': announcement(stage, facts),
-                'reply_parameters': {'message_id': card['message'], 'allow_sending_without_reply': True}}
-        if stage == 'ready' and url:
-            button = {'inline_keyboard': [[{'text': f'Watch on {self.api.media_server}', 'url': url}]]}
-            try:
-                self.telegram('sendMessage', **body, reply_markup=button)
-                return
-            except ApiError as error:   # Telegram refuses links to local addresses
-                if error.code != 400:
-                    raise
-        self.telegram('sendMessage', **body)
+        self.telegram('sendMessage', **self.target(), text=announcement(stage, facts),
+                      reply_parameters={'message_id': card['message'], 'allow_sending_without_reply': True})
 
     def publish(self, key, card, stage, facts):
         now, previous = self.clock(), card.get('stage')

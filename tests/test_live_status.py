@@ -108,7 +108,7 @@ class EngineCase(unittest.TestCase):
         self.api.slots = [{'nzo_id': 'n1', 'status': 'Downloading', 'mb': '8192', 'mbleft': '3112', 'timeleft': '0:03:00'}]
         self.step()
         self.assertIn('62%', self.api.texts()[-1])
-        self.assertIn('about 3 min left', self.api.texts()[-1])
+        self.assertIn('About 3 min left', self.api.texts()[-1])
         self.api.queue, self.api.slots = [self.record()], []
         self.api.history = [{'nzo_id': 'n1', 'status': 'Extracting'}]
         self.step()
@@ -117,10 +117,10 @@ class EngineCase(unittest.TestCase):
         self.api.history = [{'nzo_id': 'n1', 'status': 'Completed'}]
         self.api.queue = [self.record('importPending', status='completed')]
         self.step()
-        self.assertIn('Adding it to the Plex library', self.api.texts()[-1])
+        self.assertIn('Adding it to Plex', self.api.texts()[-1])
         self.api.queue, self.api.movie = [], {**self.api.movie, 'hasFile': True}
         self.step()
-        self.assertIn('waiting for Plex', self.api.texts()[-1])
+        self.assertIn('Waiting for Plex', self.api.texts()[-1])
         self.api.on_plex = True
         self.step()
         self.step()
@@ -129,7 +129,7 @@ class EngineCase(unittest.TestCase):
         self.assertEqual(methods.count('sendMessage'), 1)
         self.assertIn('This message updates live', self.api.texts()[0])
         final = [b['caption'] for m, b in self.api.sent if m == 'editMessageCaption'][-1]
-        steps = [final.index(s) for s in ('Requested by', 'Found a 1080p version (8.0 GB)', 'Downloaded in', 'Ready on Plex', 'from request to ready')]
+        steps = [final.index(s) for s in ('Requested by', 'Found a 1080p version', 'Downloaded in', 'Ready on Plex', 'Enjoy!')]
         self.assertEqual(steps, sorted(steps))
         self.assertNotIn('updates live', final)
         self.assertNotIn('WEBDL', ''.join(self.api.texts()))
@@ -182,10 +182,10 @@ class EngineCase(unittest.TestCase):
         self.api.episodes[1]['hasFile'] = True
         self.api.leaves = [{'parentIndex': 1, 'index': 1}]
         self.step()
-        self.assertIn('waiting for Plex', self.api.texts()[-1])
+        self.assertIn('Waiting for Plex', self.api.texts()[-1])
         self.api.leaves.append({'parentIndex': 1, 'index': 2})
         self.step()
-        self.assertTrue(any('2 episodes to watch' in t and 'as they air' in t for t in self.api.texts()))
+        self.assertTrue(any('2 episodes to watch' in t and 'More to come' in t for t in self.api.texts()))
         self.assertIn('is ready on Plex', self.api.texts()[-1])
 
     def test_season_pack_is_counted_once(self):
@@ -296,10 +296,10 @@ class EngineCase(unittest.TestCase):
         self.api.queue = [self.record(timeleft='1.02:30:00')]
         self.step()
         self.assertIn('50%', self.api.texts()[-1])
-        self.assertIn('about 26 hr 30 min left', self.api.texts()[-1])
+        self.assertIn('About 26h 30m left', self.api.texts()[-1])
         self.api.queue = [self.record(status='warning')]
         self.step()
-        self.assertIn('stuck waiting', self.api.texts()[-1])
+        self.assertIn('download is stuck', self.api.texts()[-1])
 
     def test_4k_request_uses_the_4k_server_and_status(self):
         self.api.servers['movie'][2] = {'name': 'radarr', 'is4k': True, 'default': True}
@@ -321,7 +321,7 @@ class EngineCase(unittest.TestCase):
         self.api.episodes = [{'id': 1, 'seasonNumber': 1, 'episodeNumber': 1, 'hasFile': True, 'monitored': True, 'airDateUtc': '2020-01-01T00:00:00Z'}]
         self.api.add(1, kind='tv', seasons=[{'seasonNumber': 1}])
         self.step()
-        self.assertIn('waiting for Jellyfin', self.api.texts()[-1])
+        self.assertIn('Waiting for Jellyfin', self.api.texts()[-1])
         self.api.seasons = [{'seasonNumber': 1, 'status': 5}]
         self.step()
         self.assertIn('is ready on Jellyfin', self.api.texts()[-1])
@@ -347,7 +347,7 @@ class EngineCase(unittest.TestCase):
         self.api.add(1)
         self.step()
         self.assertNotIn('Not out yet', self.api.texts()[-1])
-        self.assertIn("It's out, but Radarr doesn't have its details yet", self.api.texts()[-1])
+        self.assertIn("It's out, but Radarr isn't looking for it yet", self.api.texts()[-1])
         # Radarr catches up and searches.
         self.api.movie['isAvailable'] = True
         self.step()
@@ -358,14 +358,14 @@ class EngineCase(unittest.TestCase):
         self.api.releases = [{'type': 3, 'release_date': '2020-01-01T00:00:00.000Z'}]
         self.api.add(1)
         self.step()
-        self.assertIn('still in theaters', self.api.texts()[-1])
+        self.assertIn('Still in theaters', self.api.texts()[-1])
 
     def test_upcoming_date_comes_from_tmdb_when_radarr_has_none(self):
         self.api.movie.update(isAvailable=False)
         self.api.releases = [{'type': 4, 'release_date': '2099-03-05T00:00:00.000Z'}]
         self.api.add(1)
         self.step()
-        self.assertIn('Not out yet: home release Mar 5', self.api.texts()[-1])
+        self.assertIn('Not out yet\nHome release Mar 5', self.api.texts()[-1])
 
     def test_timeline_keeps_a_failed_download_and_survives_a_restart(self):
         self.api.add(1, createdAt='2027-01-15T07:59:00.000Z')
@@ -379,9 +379,9 @@ class EngineCase(unittest.TestCase):
         self.step()
         text = self.api.texts()[-1]
         self.assertIn('Found a 1080p version', text)
-        self.assertIn('Found another 4K version', text)
+        self.assertIn('Found another in 4K', text)
         self.assertEqual(text.count('Requested by'), 1)
-        self.assertIn('Requested by Sam &lt;3 · 7:59 AM UTC', text)
+        self.assertIn('7:59 AM UTC  Requested by Sam &lt;3', text)
 
     def test_timeline_shows_dates_once_it_spans_days(self):
         self.api.add(1)
@@ -390,13 +390,13 @@ class EngineCase(unittest.TestCase):
         self.now += 5 * 86400
         self.api.queue = [self.record()]
         self.step()
-        self.assertIn('Jan 15, 8:00 AM', self.api.texts()[-1])
+        self.assertIn('Jan 15  Requested by', self.api.texts()[-1])
 
     def test_times_are_plain_text_in_the_chosen_zone(self):
         evening = ls.parse_time('2026-12-23T18:05:00Z')
         self.use_zone('EST5EDT,M3.2.0,M11.1.0')
         self.assertEqual(ls.when(evening, False), '1:05 PM')
-        self.assertEqual(ls.when(ls.parse_time('2026-07-01T04:05:00Z'), True), 'Jul 1, 12:05 AM')
+        self.assertEqual(ls.when(ls.parse_time('2026-07-01T04:05:00Z'), True), 'Jul 1')
         self.use_zone('CET-1', clock='24')
         self.assertEqual(ls.when(evening, False), '19:05')
 
@@ -404,6 +404,24 @@ class EngineCase(unittest.TestCase):
         for name, expected in (('WEBDL-1080p', '1080p'), ('Bluray-2160p Remux', '4K'), ('DVD', ''), ('SDTV', '')):
             self.assertEqual(ls.resolution({'quality': {'name': name}}), expected)
         self.assertEqual(ls.resolution(None), '')
+
+    def test_everyday_lines_fit_a_phone(self):
+        self.use_zone('EST5EDT,M3.2.0,M11.1.0')
+        job = {'phase': 'downloading', 'mb': 12800, 'mbleft': 2100, 'eta': 4500, 'problem': '', 'quality': '1080p'}
+        prose = {'held', 'blocked', 'not_sent'}   # full sentences wrap on their own
+        stages = (ls.WAITING | ls.ACTIVE | ls.CLOSED) - prose
+        for kind in ('movie', 'tv'):
+            for server in ('Plex', 'Jellyfin'):
+                for stage in stages:
+                    facts = {'title': 'Elf', 'kind': kind, 'requested_by': 'avakil', 'server': server, 'speed_kb': 115000, 'have': 12,
+                             'total': 24, 'seasons': [1, 2, 3, 4, 5, 6] if kind == 'tv' else None, 'upcoming': True, 'downloads': [job],
+                             'release_note': 'Home release Dec 29', 'library_seconds': 9999, 'requested_at': self.now, 'started_at': self.now}
+                    history = []
+                    ls.update_history(history, 'downloading', facts, self.now)
+                    ls.update_history(history, stage, facts, self.now + 5000)
+                    for line in ls.render(stage, {**facts, 'history': history}).splitlines():
+                        plain = ls.re.sub('<[^>]+>', '', line)
+                        self.assertLessEqual(len(plain), 31, (stage, plain))
 
     def test_removed_request_closes_its_card(self):
         self.api.add(1)

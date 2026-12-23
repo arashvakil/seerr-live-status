@@ -1,5 +1,5 @@
 FROM python:3.13-alpine
-RUN adduser -D -u 1000 app && mkdir /data && chown app /data
+RUN apk add --no-cache tzdata && adduser -D -u 1000 app && mkdir /data && chown app /data
 COPY live_status.py /app/live_status.py
 USER app
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

@@ -161,10 +161,15 @@ def progress(downloads):
 
 
 def when(epoch, with_date):
-    """Telegram shows this in each reader's own time zone; old apps show the UTC text."""
-    moment = datetime.fromtimestamp(epoch, timezone.utc)
-    text = f"{moment:%b} {moment.day}, {moment:%H:%M} UTC" if with_date else f'{moment:%H:%M} UTC'
-    return f'<tg-time unix="{int(epoch)}" format="{"dt" if with_date else "t"}">{text}</tg-time>'
+    """Plain text in the TZ time zone. Telegram's own time tag looks like a link."""
+    moment = datetime.fromtimestamp(epoch).astimezone()
+    if os.environ.get('CLOCK') == '24':
+        text = f'{moment:%H:%M}'
+    else:
+        text = f"{moment.hour % 12 or 12}:{moment:%M} {'AM' if moment.hour < 12 else 'PM'}"
+    if moment.tzname() == 'UTC':
+        text += ' UTC'
+    return f'{moment:%b} {moment.day}, {text}' if with_date else text
 
 
 def update_history(history, stage, facts, now):

@@ -16,7 +16,7 @@ Downloading now, about 3 min left, 41 MB/s
 This message updates live
 ```
 
-The same message moves through unpacking and importing to **Ready on Plex**, and keeps a short timeline of when each step happened, in each reader's own time zone. Telegram does not notify anyone about edits, so a short reply is sent when a title is ready, or when it needs your help.
+The same message moves through unpacking and importing to **Ready on Plex** and keeps a short timeline of when each step happened. Telegram does not notify anyone about edits, so a short reply is sent when a title is ready, or when it needs your help.
 
 It also covers the quieter cases:
 
@@ -78,6 +78,7 @@ Requests that were already open when you install it stay quiet until something h
 | `PLEX_TOKEN` | Check Plex directly instead of waiting for Seerr's next scan, usually up to 5 minutes. [How to find it](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/) |
 | `RADARR_URL`, `SONARR_URL`, `PLEX_URL` | Use these when the address saved in Seerr cannot be reached from this container, such as `localhost`. The Radarr and Sonarr ones apply to the default non-4K server |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_ID` | Use a different bot, chat or topic from Seerr's |
+| `TZ`, `CLOCK` | Time zone for the times on each card, such as `Europe/London`. UTC if not set. `CLOCK=24` shows 24-hour times |
 | `SHOW_REQUESTER` | Set to `false` to leave names off the cards |
 
 ## Good to know

@@ -105,11 +105,12 @@ class EngineCase(unittest.TestCase):
         self.api.queue, self.api.slots = [self.record()], []
         self.api.history = [{'nzo_id': 'n1', 'status': 'Extracting'}]
         self.step()
-        self.assertIn('unpacking', self.api.texts()[-1])
+        self.assertIn('Unpacking the files', self.api.texts()[-1])
+        self.assertIn('Downloaded in 1 min', self.api.texts()[-1])
         self.api.history = [{'nzo_id': 'n1', 'status': 'Completed'}]
         self.api.queue = [self.record('importPending', status='completed')]
         self.step()
-        self.assertIn('adding to the library', self.api.texts()[-1])
+        self.assertIn('Adding it to the Plex library', self.api.texts()[-1])
         self.api.queue, self.api.movie = [], {**self.api.movie, 'hasFile': True}
         self.step()
         self.assertIn('waiting for Plex', self.api.texts()[-1])
@@ -119,6 +120,12 @@ class EngineCase(unittest.TestCase):
         methods = [m for m, _ in self.api.sent]
         self.assertEqual(methods.count('sendPhoto'), 1)
         self.assertEqual(methods.count('sendMessage'), 1)
+        self.assertIn('This message updates live', self.api.texts()[0])
+        final = [b['caption'] for m, b in self.api.sent if m == 'editMessageCaption'][-1]
+        steps = [final.index(s) for s in ('Requested by', 'Found a 1080p version (8.0 GB)', 'Downloaded in', 'Ready on Plex', 'from request to ready')]
+        self.assertEqual(steps, sorted(steps))
+        self.assertNotIn('updates live', final)
+        self.assertNotIn('WEBDL', ''.join(self.api.texts()))
         self.assertEqual(self.api.sent[-1][1]['reply_parameters']['message_id'], 1)
         self.assertIn('%2Flibrary%2Fmetadata%2F55', str(self.api.sent[-1][1]['reply_markup']))
         self.assertEqual(self.engine.state['cards'], {})
@@ -171,7 +178,7 @@ class EngineCase(unittest.TestCase):
         self.assertIn('waiting for Plex', self.api.texts()[-1])
         self.api.leaves.append({'parentIndex': 1, 'index': 2})
         self.step()
-        self.assertTrue(any('2 episodes available' in t and 'as they air' in t for t in self.api.texts()))
+        self.assertTrue(any('2 episodes to watch' in t and 'as they air' in t for t in self.api.texts()))
         self.assertIn('is ready on Plex', self.api.texts()[-1])
 
     def test_season_pack_is_counted_once(self):
@@ -285,7 +292,7 @@ class EngineCase(unittest.TestCase):
         self.assertIn('about 26 hr 30 min left', self.api.texts()[-1])
         self.api.queue = [self.record(status='warning')]
         self.step()
-        self.assertIn('stalled', self.api.texts()[-1])
+        self.assertIn('stuck waiting', self.api.texts()[-1])
 
     def test_4k_request_uses_the_4k_server_and_status(self):
         self.api.servers['movie'][2] = {'name': 'radarr', 'is4k': True, 'default': True}
@@ -341,11 +348,11 @@ class EngineCase(unittest.TestCase):
         self.api.add(1)
         self.step()
         self.assertNotIn('Not out yet', self.api.texts()[-1])
-        self.assertIn('It is out, but Radarr does not have the release date yet', self.api.texts()[-1])
+        self.assertIn("It's out, but Radarr doesn't have its details yet", self.api.texts()[-1])
         # Radarr catches up and searches.
         self.api.movie['isAvailable'] = True
         self.step()
-        self.assertIn('looking for a release', self.api.texts()[-1])
+        self.assertIn('Looking for a good version', self.api.texts()[-1])
 
     def test_theater_only_release_is_still_not_out(self):
         self.api.movie.update(isAvailable=False, status='inCinemas')
@@ -360,6 +367,36 @@ class EngineCase(unittest.TestCase):
         self.api.add(1)
         self.step()
         self.assertIn('Not out yet: home release Mar 5', self.api.texts()[-1])
+
+    def test_timeline_keeps_a_failed_download_and_survives_a_restart(self):
+        self.api.add(1, createdAt='2027-01-15T07:59:00.000Z')
+        self.api.queue = [self.record()]
+        self.step()
+        self.engine = self.make()
+        self.api.queue = [self.record('failed')]
+        self.step()
+        self.assertIn('That download failed', self.api.texts()[-1])
+        self.api.queue = [self.record(downloadId='n2', quality={'quality': {'name': 'WEBDL-2160p', 'resolution': 2160}})]
+        self.step()
+        text = self.api.texts()[-1]
+        self.assertIn('Found a 1080p version', text)
+        self.assertIn('Found another 4K version', text)
+        self.assertEqual(text.count('Requested by'), 1)
+        self.assertIn(f'unix="{int(ls.parse_time("2027-01-15T07:59:00Z"))}"', text)
+
+    def test_timeline_shows_dates_once_it_spans_days(self):
+        self.api.add(1)
+        self.step()
+        self.assertIn('format="t"', self.api.texts()[-1])
+        self.now += 5 * 86400
+        self.api.queue = [self.record()]
+        self.step()
+        self.assertIn('format="dt"', self.api.texts()[-1])
+
+    def test_resolution_wording(self):
+        for name, expected in (('WEBDL-1080p', '1080p'), ('Bluray-2160p Remux', '4K'), ('DVD', ''), ('SDTV', '')):
+            self.assertEqual(ls.resolution({'quality': {'name': name}}), expected)
+        self.assertEqual(ls.resolution(None), '')
 
     def test_removed_request_closes_its_card(self):
         self.api.add(1)

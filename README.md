@@ -17,7 +17,8 @@ The same message moves through unpacking and importing to **Ready on Plex**. Tel
 
 It also covers the quieter cases:
 
-- not released yet, with the home release date when Radarr has one
+- not released yet, with the home release date when one is known
+- already out, but Radarr is not searching because it has no release date yet
 - no release found
 - a stalled or failed download
 - an import that needs a manual look, with the reason

@@ -11,6 +11,7 @@ import argparse
 import html
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -78,12 +79,20 @@ def clock_seconds(value):
         return 0
 
 
+def resolution(quality):
+    """'WEBDL-1080p' -> '1080p'. People care about the picture, not the source."""
+    quality = (quality or {}).get('quality') or {}
+    match = re.search(r'(\d{3,4})p', quality.get('name') or '')
+    height = quality.get('resolution') or (int(match.group(1)) if match else 0)
+    return '4K' if height == 2160 else f'{height}p' if height else ''
+
+
 def download_state(record, slot, history, problem_seconds=0):
     """Combine one Radarr/Sonarr queue record with SABnzbd's view of the same job."""
     record = record or {}
     size_mb = number(record.get('size')) / 1048576
     out = {'phase': 'queued', 'mb': size_mb, 'mbleft': number(record.get('sizeleft')) / 1048576,
-           'eta': clock_seconds(record.get('timeleft') or 0), 'problem': '', 'quality': ((record.get('quality') or {}).get('quality') or {}).get('name') or ''}
+           'eta': clock_seconds(record.get('timeleft') or 0), 'problem': '', 'quality': resolution(record.get('quality'))}
     tracked = str(record.get('trackedDownloadState') or '')
     warned = tracked in ('importBlocked', 'importFailed') or (
         tracked == 'importPending' and record.get('trackedDownloadStatus') in ('warning', 'error'))
@@ -136,6 +145,8 @@ def duration(seconds):
     minutes = max(1, round(seconds / 60))
     if minutes < 60:
         return f'{minutes} min'
+    if minutes >= 2880:
+        return f'{round(minutes / 1440)} days'
     return f'{minutes // 60} hr {minutes % 60} min' if minutes % 60 else f'{minutes // 60} hr'
 
 
@@ -147,6 +158,53 @@ def progress(downloads):
     total = sum(d['mb'] for d in downloads)
     left = sum(d['mbleft'] for d in downloads)
     return max(0, min(100, int(100 * (total - left) / total))) if total else 0
+
+
+def when(epoch, with_date):
+    """Telegram shows this in each reader's own time zone; old apps show the UTC text."""
+    moment = datetime.fromtimestamp(epoch, timezone.utc)
+    text = f"{moment:%b} {moment.day}, {moment:%H:%M} UTC" if with_date else f'{moment:%H:%M} UTC'
+    return f'<tg-time unix="{int(epoch)}" format="{"dt" if with_date else "t"}">{text}</tg-time>'
+
+
+def update_history(history, stage, facts, now):
+    """Add what just happened to the card's timeline. Entries are [key, time, text]."""
+    done = {entry[0]: entry for entry in history}
+
+    def note(key, text, at=now):
+        if key in done:
+            done[key][2] = text
+        else:
+            done[key] = [key, at, text]
+            history.append(done[key])
+
+    who = facts.get('requested_by')
+    note('requested', f'🙋 Requested by {who}' if who else '🙋 Requested', facts.get('requested_at') or now)
+    attempt = sum(key.startswith('failed') for key in done)
+    downloads = [d for d in facts.get('downloads') or [] if d['phase'] not in ('blocked', 'retrying')]
+    if downloads:
+        size = sum(d['mb'] for d in downloads)
+        key = f'found{attempt}'
+        facts['found_mb'] = size
+        if key not in done or size > facts.get('previous_mb', 0):   # a season's episodes arrive one by one
+            quality = next((d['quality'] for d in downloads if d['quality']), '')
+            what = (f"{'more ' if facts.get('have') else ''}episodes{f' in {quality}' if quality else ''}" if facts.get('kind') == 'tv'
+                    else ' '.join(x for x in ('another' if attempt else 'a', quality, 'version') if x))
+            note(key, f"🔎 Found {what}{f' ({size_text(size)})' if size else ''}")
+    if stage == 'downloading':
+        if f'downloaded{attempt}' in done:   # more episodes started
+            history.remove(done.pop(f'downloaded{attempt}'))
+        facts['download_started'] = True
+    elif stage in ('unpacking', 'importing', 'library', 'ready') and f'found{attempt}' in done and f'downloaded{attempt}' not in done:
+        started = facts.get('started_at')
+        note(f'downloaded{attempt}', f'⬇️ Downloaded in {duration(now - started)}' if started else '⬇️ Downloaded')
+    elif stage == 'retrying' and f'found{attempt}' in done:
+        note(f'failed{attempt}', '🔁 That download failed')
+    elif stage == 'not_sent':
+        note('not_sent', '⚠️ Seerr could not send it to the downloader')
+    if stage == 'ready':
+        text = f"🍿 Ready on {facts.get('server', 'Plex')}"
+        note('ready', text, now)
 
 
 def render(stage, facts):
@@ -162,65 +220,67 @@ def render(stage, facts):
         context.append(('Season ' if len(seasons) == 1 else 'Seasons ') + ', '.join(map(str, seasons)))
     if facts.get('is4k'):
         context.append('4K')
-    if facts.get('requested_by'):
-        context.append(f"Requested by {esc(facts['requested_by'])}")
     if context:
         lines.append(' · '.join(context))
     lines.append('')
 
-    downloads = facts.get('downloads') or []
-    live = [d for d in downloads if d['phase'] not in ('blocked', 'retrying')]
-    if live and stage in ACTIVE:
-        quality = next((d['quality'] for d in live if d['quality']), '')
-        found = ', '.join(x for x in (esc(quality), size_text(sum(d['mb'] for d in live))) if x)
-        lines.append(f'✅ Found: {found}')
+    history = facts.get('history') or []
+    if history:
+        times = [entry[1] for entry in history]
+        spread = max(times) - min(times) > 72000   # several days: a time alone would mislead
+        lines += [f'{esc(text)} · {when(at, spread)}' for _, at, text in history]
+        lines.append('')
 
+    live = [d for d in facts.get('downloads') or [] if d['phase'] not in ('blocked', 'retrying')]
     if stage == 'downloading':
         percent = progress(live)
         filled = percent // 10
-        lines.append(f"⬇️ {'▰' * filled}{'▱' * (10 - filled)} {percent}%")
-        detail = []
-        if facts.get('speed_kb'):
-            detail.append(f"{facts['speed_kb'] / 1024:.1f} MB/s")
+        lines.append(f"{'▰' * filled}{'▱' * (10 - filled)} {percent}%")
         eta = max((d['eta'] for d in live), default=0)
-        if eta:
-            detail.append(f'about {duration(eta)} left')
-        if detail:
-            lines.append(' · '.join(detail))
+        speed = f"{facts['speed_kb'] / 1024:.0f} MB/s" if facts.get('speed_kb', 0) >= 1024 else ''
+        detail = ', '.join(x for x in (f'about {duration(eta)} left' if eta else '', speed) if x)
+        lines.append(f'Downloading now{f", {detail}" if detail else ""}')
+    elif stage == 'ready':
+        if len(history) > 1:
+            lines.append(f"Enjoy! It took {duration(history[-1][1] - history[0][1])} from request to ready.")
+        else:
+            lines.append(f'Ready on {server}. Enjoy!')
     else:
-        problem = next((d['problem'] for d in downloads if d['problem']), '')
+        problem = next((d['problem'] for d in facts.get('downloads') or [] if d['problem']), '')
         lines.append({
-            'searching': '🔎 Approved, looking for a release',
-            'no_release': '🔎 No release found yet. Still watching for one',
-            'unreleased': f"🗓 Not out yet{esc(facts.get('release_note') or '')}",
-            'held': f"⏸ It is out, but Radarr {esc(facts.get('held_reason') or 'is not searching for it yet')}\nTo get it now, search for it in Radarr",
-            'queued': '⏳ Waiting in the download queue',
-            'paused': '⏸ Download paused',
-            'stalled': '🐢 Download stalled, waiting for sources',
-            'unpacking': '📦 Downloaded, unpacking',
-            'importing': '📥 Downloaded, adding to the library',
-            'retrying': '🔁 That download failed, trying another release',
-            'library': (f'📺 In the library, but {server} is slow to show it' if facts.get('library_seconds', 0) >= SLOW_LIBRARY_SECONDS
-                        else f'📺 In the library, waiting for {server}'),
-            'blocked': f'⚠️ Downloaded, but it could not be added automatically\n{esc(problem[:200])}',
-            'not_sent': '⚠️ Seerr could not send this to the downloader',
-            'ready': f'🍿 Ready on {server}',
-            'declined': '🚫 Request declined',
-            'removed': '🗑 Request removed',
+            'searching': '🔎 Looking for a good version',
+            'no_release': '🔎 Nothing to download yet. I\'ll keep looking',
+            'unreleased': f"🗓 Not out yet{esc(facts.get('release_note') or '')}. I'll grab it when it is",
+            'held': f"⏸ It's out, but Radarr {esc(facts.get('held_reason') or 'has not started looking for it')}.\n"
+                    "To get it sooner, pick a version by hand in Radarr's interactive search",
+            'queued': '⏳ Next in line to download',
+            'paused': '⏸ The download is paused',
+            'stalled': '🐢 The download is stuck waiting for someone to share it',
+            'unpacking': '📦 Unpacking the files',
+            'importing': f'📥 Adding it to the {server} library',
+            'retrying': '🔎 Looking for another version',
+            'library': (f'📺 It\'s downloaded, but {server} is taking a while to notice it' if facts.get('library_seconds', 0) >= SLOW_LIBRARY_SECONDS
+                        else f'📺 Almost there, waiting for {server} to notice it'),
+            'blocked': f"⚠️ It's downloaded, but someone needs to add it to the library by hand.\n{esc(problem[:200])}",
+            'not_sent': '⚠️ Someone needs to retry this request in Seerr',
+            'declined': '🚫 This request was declined',
+            'removed': '🗑 This request was removed',
         }[stage])
     if facts.get('kind') == 'tv' and facts.get('total') and stage not in ('declined', 'removed'):
-        lines.append(f"{facts['have']} of {facts['total']} aired episodes ready" if stage != 'ready'
-                     else f"{facts['total']} episode{'s' if facts['total'] != 1 else ''} available")
+        plural = 's' if facts['total'] != 1 else ''
+        lines.append(f"{facts['have']} of {facts['total']} aired episode{plural} ready" if stage != 'ready' else f"{facts['total']} episode{plural} to watch")
         if stage == 'ready' and facts.get('upcoming'):
             lines.append('New episodes will be added as they air')
+    if stage not in CLOSED:
+        lines += ['', '<i>This message updates live</i>']
     return '\n'.join(lines)
 
 
 def announcement(stage, facts):
     title = html.escape(facts['title'], quote=False)
     return {'ready': f'🍿 <b>{title}</b> is ready on {facts.get("server", "Plex")}',
-            'blocked': f'⚠️ <b>{title}</b> downloaded but needs a manual import',
-            'not_sent': f'⚠️ <b>{title}</b> could not be sent to the downloader'}.get(stage)
+            'blocked': f'⚠️ <b>{title}</b> is downloaded, but someone needs to add it to the library by hand',
+            'not_sent': f'⚠️ <b>{title}</b> could not be sent to the downloader. Someone needs to retry it in Seerr'}.get(stage)
 
 
 # ---------------------------------------------------------------- services
@@ -425,7 +485,7 @@ class Engine:
         suffix = '4k' if request.get('is4k') else ''
         facts = {'server': self.api.media_server, 'is4k': bool(suffix), 'title': card['title'], 'year': card['year'], 'kind': kind, 'request_status': request['status'],
                  'requested_by': (request.get('requestedBy') or {}).get('displayName') if self.show_requester else None, 'speed_kb': snap['speed_kb'],
-                 'waiting_seconds': now - card['since'], 'have': 0, 'total': 0, 'downloads': [],
+                 'requested_at': parse_time(request.get('createdAt')), 'waiting_seconds': now - card['since'], 'have': 0, 'total': 0, 'downloads': [],
                  'seerr_available': request['status'] == 5 or (kind == 'movie' and media.get('status' + suffix) == 5)}
         if request['status'] in (3, 4):
             return facts
@@ -476,7 +536,7 @@ class Engine:
             if any(t <= now for t in radarr + tmdb):
                 facts['out_now'] = True
                 if not radarr:
-                    facts['held_reason'] = 'does not have the release date yet, so it is not searching'
+                    facts['held_reason'] = "doesn't have its details yet, so it can't look for it"
             elif upcoming:
                 day = datetime.fromtimestamp(upcoming[0], timezone.utc)
                 facts['release_note'] = f": home release {day:%b} {day.day}"
@@ -620,7 +680,18 @@ class Engine:
         self.telegram('sendMessage', **body)
 
     def publish(self, key, card, stage, facts):
-        now, text, previous = self.clock(), render(stage, facts), card.get('stage')
+        now, previous = self.clock(), card.get('stage')
+        history = card.setdefault('history', [])
+        if stage not in ('declined', 'removed'):
+            facts.update(previous_mb=card.get('found_mb', 0), started_at=card.get('started_at'))
+            update_history(history, stage, facts, now)
+            card['found_mb'] = max(card.get('found_mb', 0), facts.get('found_mb', 0)) if stage != 'retrying' else 0
+            if facts.get('download_started'):
+                card.setdefault('started_at', now)
+            elif stage in ('retrying', 'ready'):
+                card.pop('started_at', None)
+        facts['history'] = history
+        text = render(stage, facts)
         if card.get('quiet'):
             card.setdefault('first_stage', stage)
             if stage in CLOSED and stage == card['first_stage'] or stage in ('declined', 'removed'):
@@ -639,7 +710,7 @@ class Engine:
             stale = (card.get('message') and card.get('shown') in WAITING and stage not in WAITING | CLOSED
                      and now - card['posted'] > REPOST_SECONDS)
             if stale and not card.get('gone'):
-                self.edit_card(card, f"{text.splitlines()[0]}\n\n⬇️ Now downloading, see the newer message below")
+                self.edit_card(card, f"{text.splitlines()[0]}\n\nIt started downloading! Follow along in the newer message below")
             fresh = not card.get('message') or stale
             if fresh:
                 self.post_card(card, text)
@@ -737,12 +808,16 @@ def demo(engine, pause):
     """Post one clearly labelled card, walk it through every step, then remove it."""
     base = {'title': 'TEST: live status card', 'year': '2026', 'kind': 'movie', 'requested_by': 'setup test',
             'server': engine.api.media_server, 'request_status': 2, 'total': 1, 'have': 0, 'speed_kb': 42000}
-    job = lambda phase, left: {'phase': phase, 'mb': 8600, 'mbleft': left, 'eta': left / 41, 'problem': '', 'quality': 'WEBDL-1080p'}
+    job = lambda phase, left: {'phase': phase, 'mb': 8600, 'mbleft': left, 'eta': left / 41, 'problem': '', 'quality': '1080p'}
     card = {'poster': '/wuMc08IPKEatf9rnMNXvIDxqP4W.jpg'}
     steps = [('searching', []), ('downloading', [job('downloading', 6500)]), ('downloading', [job('downloading', 2100)]),
              ('unpacking', [job('unpacking', 0)]), ('importing', [job('importing', 0)]), ('ready', [])]
+    history, now = [], time.time() - 600
     for stage, downloads in steps:
-        text = render(stage, {**base, 'downloads': downloads})
+        facts = {**base, 'downloads': downloads, 'started_at': now - 120, 'requested_at': now}
+        update_history(history, stage, facts, now)
+        text = render(stage, {**facts, 'history': history})
+        now += 120
         engine.edit_card(card, text) if card.get('message') else engine.post_card(card, text)
         print(f"{stage}: message {card['message']} photo={card['photo']} gone={bool(card.get('gone'))}", flush=True)
         time.sleep(pause)

@@ -6,14 +6,17 @@ Seerr's Telegram notifications tell you a request was approved, then nothing unt
 
 ```
 Dune: Part Two (2024)
-Requested by Sam
 
-✅ Found: WEBDL-1080p, 8.4 GB
-⬇️ ▰▰▰▰▰▰▱▱▱▱ 62%
-41.0 MB/s · about 3 min left
+🙋 Requested by Sam · 7:42 PM
+🔎 Found a 1080p version (8.4 GB) · 7:43 PM
+
+▰▰▰▰▰▰▱▱▱▱ 62%
+Downloading now, about 3 min left, 41 MB/s
+
+This message updates live
 ```
 
-The same message moves through unpacking and importing to **Ready on Plex**. Telegram does not notify anyone about edits, so a short reply is sent when a title is ready, or when it needs your help.
+The same message moves through unpacking and importing to **Ready on Plex**, and keeps a short timeline of when each step happened, in each reader's own time zone. Telegram does not notify anyone about edits, so a short reply is sent when a title is ready, or when it needs your help.
 
 It also covers the quieter cases:
 

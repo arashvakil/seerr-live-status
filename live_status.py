@@ -255,7 +255,7 @@ def render(stage, facts):
         lines.append(f"⬇️ {'▰' * filled}{'▱' * (10 - filled)} {percent}%")
         eta = max((d['eta'] for d in live), default=0)
         if eta:
-            lines.append(f'⏱ About {duration(eta)} left')
+            lines.append(f'⏱️ About {duration(eta)} left')
         total = sum(d['mb'] for d in live)
         done = total - sum(d['mbleft'] for d in live)
         speed = f" at {facts['speed_kb'] / 1024:.0f} MB/s" if facts.get('speed_kb', 0) >= 1024 else ''
@@ -272,9 +272,9 @@ def render(stage, facts):
             'searching': '🔎 Looking for a good version',
             'no_release': "🔎 Nothing to download yet\n🔔 I'll keep looking",
             'unreleased': '\n'.join(x for x in ('🚧 Not out yet', f"📅 {esc(facts['release_note'])}" if facts.get('release_note') else '', "🔔 I'll get it when it's out") if x),
-            'held': "⏸ It's out, but Radarr isn't looking for it yet. To get it sooner, pick a version by hand in Radarr.",
+            'held': "⏸️ It's out, but Radarr isn't looking for it yet. To get it sooner, pick a version by hand in Radarr.",
             'queued': '⏳ Next in line to download',
-            'paused': '⏸ The download is paused',
+            'paused': '⏸️ The download is paused',
             'stalled': '🐢 The download is stuck\n⏳ Waiting for someone to share it',
             'unpacking': '📦 Unpacking the files',
             'importing': f'📥 Adding it to {server}',
@@ -284,11 +284,11 @@ def render(stage, facts):
             'blocked': f"⚠️ It's downloaded, but someone needs to add it by hand.\n{esc(problem[:200])}",
             'not_sent': '⚠️ Someone needs to retry this request in Seerr.',
             'declined': '🚫 This request was declined',
-            'removed': '🗑 This request was removed',
+            'removed': '🗑️ This request was removed',
         }[stage])
     if facts.get('kind') == 'tv' and facts.get('total') and stage not in ('declined', 'removed'):
         plural = 's' if facts['total'] != 1 else ''
-        lines.append(f"🎞 {facts['have']} of {facts['total']} aired episode{plural} ready" if stage != 'ready' else f"🎞 {facts['total']} episode{plural} to watch")
+        lines.append(f"🎞️ {facts['have']} of {facts['total']} aired episode{plural} ready" if stage != 'ready' else f"🎞️ {facts['total']} episode{plural} to watch")
         if stage == 'ready' and facts.get('upcoming'):
             lines.append('🔔 More to come as they air')
     if stage not in CLOSED:

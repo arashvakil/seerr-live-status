@@ -1,34 +1,41 @@
 # seerr-live-status
 
-One Telegram message per [Seerr](https://github.com/seerr-team/seerr) request, updated in place while it downloads.
+**One Telegram message per [Seerr](https://github.com/seerr-team/seerr) request that updates itself, from "Requested" to "Ready on Plex".**
 
-Seerr's Telegram notifications tell you a request was approved, then nothing until it is available. This fills the gap:
+![Three Telegram chats: a TV season at 58%, a movie that is ready on Plex, and a movie that is not out yet](docs/cards.png)
 
-```
-Dune: Part Two (2024)
+Seerr's own Telegram notifications tell you a request was approved, then nothing until it is available. This fills the gap with a live card: what was found, how far along it is, and when it will be done.
 
-🙋 7:42 PM  Requested by Sam
-🔎 7:43 PM  Found a 1080p version
+<img src="docs/live.gif" alt="A card updating from looking for a version, through downloading, to ready on Plex" width="330" align="right">
 
-⬇️ ▰▰▰▰▰▰▱▱▱▱ 62%
-⏱ About 3 min left
-💾 5.2 of 8.4 GB at 41 MB/s
+## What you get
 
-🔄 This message updates live
-```
-
-The same message moves through unpacking and importing to **Ready on Plex** and keeps a short timeline of when each step happened. Telegram does not notify anyone about edits, so a short reply is sent when a title is ready, or when it needs your help.
-
-It also covers the quieter cases:
-
-- not released yet, with the home release date when one is known
-- already out, but Radarr is not searching because it has no release date yet
-- no release found
-- a stalled or failed download
-- an import that needs a manual look, with the reason
-- TV requests as one card, with a count such as "4 of 8 aired episodes ready"
+- **Live progress.** Percent, time left, size and speed, updated about every 12 seconds.
+- **A timeline.** When it was requested, found, downloaded and ready.
+- **Plain language.** "Found a 1080p version", not "WEBDL-1080p".
+- **Quiet by design.** Telegram does not notify anyone about edits. You get one short reply when a title is ready, or when it needs help.
+- **One card per TV request**, with a count such as "4 of 8 aired episodes ready".
+- **Fits a phone.** Everyday lines are kept short enough not to wrap.
 
 This is an independent project, not affiliated with Seerr.
+
+<br clear="right">
+
+## What the card can say
+
+| | |
+|---|---|
+| 🔎 Looking for a good version | Approved, and Radarr or Sonarr is searching |
+| 🔎 Nothing to download yet | No release after 10 minutes. It keeps watching |
+| 🚧 Not out yet | With the home release date, or "Still in theaters" |
+| ⏸️ It's out, but Radarr isn't looking for it yet | Radarr's data can lag a day or more on new titles, and it does not search until it has a release date. Pick a version with Radarr's interactive search to get it sooner |
+| ⏳ Next in line to download | Waiting in the download queue |
+| ⬇️ ▰▰▰▰▰▱▱▱▱▱ 58% | Downloading |
+| 🐢 The download is stuck | No sources, usually a torrent |
+| ❌ That download failed | Stays on the timeline while another version is found |
+| 📦 Unpacking, 📥 Adding it to Plex, 📺 Waiting for Plex | The last steps |
+| ⚠️ Someone needs to add it by hand | The import is blocked. The reason is shown, and a reply is sent |
+| 🍿 Ready on Plex | With how long it took |
 
 ## What works
 
@@ -97,6 +104,8 @@ One file, Python standard library only.
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+The images above use the bot's real card text with invented films. After changing the wording, rebuild them with `python3 docs/make_screenshots.py` (needs Google Chrome and ffmpeg).
 
 ## License
 

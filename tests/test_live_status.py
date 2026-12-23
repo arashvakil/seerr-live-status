@@ -1,5 +1,7 @@
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -75,12 +77,17 @@ class FakeApi:
 
 class EngineCase(unittest.TestCase):
     def setUp(self):
+        self.use_zone('UTC0')
         self.now = 1_800_000_000.0
         self.api = FakeApi()
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.engine = self.make()
         self.engine.cycle()   # first run on an empty Seerr
+
+    def use_zone(self, zone, clock=''):
+        os.environ.update(TZ=zone, CLOCK=clock)
+        time.tzset()
 
     def make(self):
         return ls.Engine(self.api, Path(self.dir.name) / 'state.json', clock=lambda: self.now, log=lambda *_: None)
@@ -374,16 +381,24 @@ class EngineCase(unittest.TestCase):
         self.assertIn('Found a 1080p version', text)
         self.assertIn('Found another 4K version', text)
         self.assertEqual(text.count('Requested by'), 1)
-        self.assertIn(f'unix="{int(ls.parse_time("2027-01-15T07:59:00Z"))}"', text)
+        self.assertIn('Requested by Sam &lt;3 · 7:59 AM UTC', text)
 
     def test_timeline_shows_dates_once_it_spans_days(self):
         self.api.add(1)
         self.step()
-        self.assertIn('format="t"', self.api.texts()[-1])
+        self.assertNotIn('Jan 15', self.api.texts()[-1])
         self.now += 5 * 86400
         self.api.queue = [self.record()]
         self.step()
-        self.assertIn('format="dt"', self.api.texts()[-1])
+        self.assertIn('Jan 15, 8:00 AM', self.api.texts()[-1])
+
+    def test_times_are_plain_text_in_the_chosen_zone(self):
+        evening = ls.parse_time('2026-12-23T18:05:00Z')
+        self.use_zone('EST5EDT,M3.2.0,M11.1.0')
+        self.assertEqual(ls.when(evening, False), '1:05 PM')
+        self.assertEqual(ls.when(ls.parse_time('2026-07-01T04:05:00Z'), True), 'Jul 1, 12:05 AM')
+        self.use_zone('CET-1', clock='24')
+        self.assertEqual(ls.when(evening, False), '19:05')
 
     def test_resolution_wording(self):
         for name, expected in (('WEBDL-1080p', '1080p'), ('Bluray-2160p Remux', '4K'), ('DVD', ''), ('SDTV', '')):

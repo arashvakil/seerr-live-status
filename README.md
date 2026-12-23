@@ -7,14 +7,14 @@ Seerr's Telegram notifications tell you a request was approved, then nothing unt
 ```
 Dune: Part Two (2024)
 
-7:42 PM  Requested by Sam
-7:43 PM  Found a 1080p version
+🙋 7:42 PM  Requested by Sam
+🔎 7:43 PM  Found a 1080p version
 
-▰▰▰▰▰▰▱▱▱▱ 62%
-About 3 min left
-5.2 of 8.4 GB at 41 MB/s
+⬇️ ▰▰▰▰▰▰▱▱▱▱ 62%
+⏱ About 3 min left
+💾 5.2 of 8.4 GB at 41 MB/s
 
-This message updates live
+🔄 This message updates live
 ```
 
 The same message moves through unpacking and importing to **Ready on Plex** and keeps a short timeline of when each step happened. Telegram does not notify anyone about edits, so a short reply is sent when a title is ready, or when it needs your help.

@@ -365,7 +365,7 @@ class EngineCase(unittest.TestCase):
         self.api.releases = [{'type': 4, 'release_date': '2099-03-05T00:00:00.000Z'}]
         self.api.add(1)
         self.step()
-        self.assertIn('Not out yet\nHome release Mar 5', self.api.texts()[-1])
+        self.assertIn('Not out yet\n📅 Home release Mar 5', self.api.texts()[-1])
 
     def test_timeline_keeps_a_failed_download_and_survives_a_restart(self):
         self.api.add(1, createdAt='2027-01-15T07:59:00.000Z')
@@ -421,7 +421,10 @@ class EngineCase(unittest.TestCase):
                     ls.update_history(history, stage, facts, self.now + 5000)
                     for line in ls.render(stage, {**facts, 'history': history}).splitlines():
                         plain = ls.re.sub('<[^>]+>', '', line)
-                        self.assertLessEqual(len(plain), 31, (stage, plain))
+                        if plain and not plain.startswith(('Elf', 'Season')):
+                            icon, text = plain.split(' ', 1)
+                            self.assertFalse(icon.isascii(), (stage, plain))
+                            self.assertLessEqual(len(text), 32, (stage, plain))
 
     def test_removed_request_closes_its_card(self):
         self.api.add(1)

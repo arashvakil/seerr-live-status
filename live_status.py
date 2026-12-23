@@ -160,7 +160,9 @@ def progress(downloads):
     return max(0, min(100, int(100 * (total - left) / total))) if total else 0
 
 
-# A phone shows about 31 characters per line, so the everyday lines stay within that.
+# Every line starts with an emoji so the status reads at a glance. A phone fits
+# one emoji and about 32 characters, so the everyday lines stay within that.
+ICONS = {'requested': '🙋', 'found': '🔎', 'downloaded': '✅', 'failed': '❌', 'not_sent': '⚠️', 'ready': '🍿'}
 
 def when(epoch, with_date):
     """Plain text in the TZ time zone. Telegram's own time tag looks like a link."""
@@ -243,37 +245,37 @@ def render(stage, facts):
     if history:
         times = [entry[1] for entry in history]
         spread = max(times) - min(times) > 72000   # several days: a time alone would mislead
-        lines += [f'{when(at, spread)}  {esc(text)}' for _, at, text in history]
+        lines += [f"{ICONS[key.rstrip('0123456789')]} {when(at, spread)}  {esc(text)}" for key, at, text in history]
         lines.append('')
 
     live = [d for d in facts.get('downloads') or [] if d['phase'] not in ('blocked', 'retrying')]
     if stage == 'downloading':
         percent = progress(live)
         filled = percent // 10
-        lines.append(f"{'▰' * filled}{'▱' * (10 - filled)} {percent}%")
+        lines.append(f"⬇️ {'▰' * filled}{'▱' * (10 - filled)} {percent}%")
         eta = max((d['eta'] for d in live), default=0)
         if eta:
-            lines.append(f'About {duration(eta)} left')
+            lines.append(f'⏱ About {duration(eta)} left')
         total = sum(d['mb'] for d in live)
         done = total - sum(d['mbleft'] for d in live)
         speed = f" at {facts['speed_kb'] / 1024:.0f} MB/s" if facts.get('speed_kb', 0) >= 1024 else ''
         amount = f'{done / 1024:.1f} of {total / 1024:.1f} GB' if total >= 1024 else f'{done:.0f} of {total:.0f} MB'
-        lines.append(amount + speed)
+        lines.append(f'💾 {amount}{speed}')
     elif stage == 'ready':
         if len(history) > 1:
-            lines.append(f"🍿 Enjoy! That took {duration(history[-1][1] - history[0][1])}.")
+            lines.append(f"🎉 Enjoy! That took {duration(history[-1][1] - history[0][1])}.")
         else:
-            lines.append(f'🍿 Ready on {server}. Enjoy!')
+            lines.append(f'🎉 Ready on {server}. Enjoy!')
     else:
         problem = next((d['problem'] for d in facts.get('downloads') or [] if d['problem']), '')
         lines.append({
             'searching': '🔎 Looking for a good version',
-            'no_release': "🔎 Nothing to download yet\nI'll keep looking",
-            'unreleased': '\n'.join(x for x in ('🗓 Not out yet', esc(facts.get('release_note') or ''), "I'll get it when it's out") if x),
+            'no_release': "🔎 Nothing to download yet\n🔔 I'll keep looking",
+            'unreleased': '\n'.join(x for x in ('🚧 Not out yet', f"📅 {esc(facts['release_note'])}" if facts.get('release_note') else '', "🔔 I'll get it when it's out") if x),
             'held': "⏸ It's out, but Radarr isn't looking for it yet. To get it sooner, pick a version by hand in Radarr.",
             'queued': '⏳ Next in line to download',
             'paused': '⏸ The download is paused',
-            'stalled': '🐢 The download is stuck\nWaiting for someone to share it',
+            'stalled': '🐢 The download is stuck\n⏳ Waiting for someone to share it',
             'unpacking': '📦 Unpacking the files',
             'importing': f'📥 Adding it to {server}',
             'retrying': '🔎 Looking for another version',
@@ -286,11 +288,11 @@ def render(stage, facts):
         }[stage])
     if facts.get('kind') == 'tv' and facts.get('total') and stage not in ('declined', 'removed'):
         plural = 's' if facts['total'] != 1 else ''
-        lines.append(f"{facts['have']} of {facts['total']} aired episode{plural} ready" if stage != 'ready' else f"{facts['total']} episode{plural} to watch")
+        lines.append(f"🎞 {facts['have']} of {facts['total']} aired episode{plural} ready" if stage != 'ready' else f"🎞 {facts['total']} episode{plural} to watch")
         if stage == 'ready' and facts.get('upcoming'):
-            lines.append('More to come as they air')
+            lines.append('🔔 More to come as they air')
     if stage not in CLOSED:
-        lines += ['', '<i>This message updates live</i>']
+        lines += ['', '🔄 <i>This message updates live</i>']
     return '\n'.join(lines)
 
 

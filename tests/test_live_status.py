@@ -400,6 +400,10 @@ class EngineCase(unittest.TestCase):
         self.use_zone('CET-1', clock='24')
         self.assertEqual(ls.when(evening, False), '19:05')
 
+    def test_symbols_ask_for_their_color_emoji(self):
+        source = Path(ls.__file__).read_text(encoding='utf-8')
+        self.assertEqual(ls.re.findall('[\u23f1\u23f8\u26a0\u2b07\U0001f39e\U0001f5d1](?!\ufe0f)', source), [])
+
     def test_resolution_wording(self):
         for name, expected in (('WEBDL-1080p', '1080p'), ('Bluray-2160p Remux', '4K'), ('DVD', ''), ('SDTV', '')):
             self.assertEqual(ls.resolution({'quality': {'name': name}}), expected)

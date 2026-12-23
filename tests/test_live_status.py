@@ -1,0 +1,356 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import live_status as ls
+
+GB = 1024 ** 3
+
+
+class FakeApi:
+    """Stands in for every service; tests change its data between cycles."""
+
+    def __init__(self):
+        self.telegram = {'token': 't', 'chat': '-1001', 'thread': None}
+        self.machine_id, self.plex_token, self.media_server, self.has_sab = 'machine', 'x', 'Plex', True
+        self.servers = {'movie': {1: {'name': 'radarr', 'is4k': False, 'default': True}},
+                        'tv': {1: {'name': 'sonarr', 'is4k': False, 'default': True}}}
+        self.seasons, self.down = [], set()
+        self.requests, self.movie = {}, {'id': 7, 'hasFile': False, 'isAvailable': True}
+        self.queue, self.slots, self.history, self.grabs = [], [], [], []
+        self.episodes, self.on_plex, self.leaves = [], False, []
+        self.sent, self.fail = [], None
+
+    def reload(self):
+        pass
+
+    def add(self, id, status=2, kind='movie', **extra):
+        self.requests[id] = {'id': id, 'status': status, 'type': kind, 'requestedBy': {'displayName': 'Sam <3'},
+                             'media': {'tmdbId': 5, 'tvdbId': 6, 'status': 3}, **extra}
+
+    def seerr(self, path):
+        if path.startswith('request?'):
+            return {'results': list(self.requests.values())}
+        if path.startswith('request/'):
+            if int(path.split('/')[1]) not in self.requests:
+                raise ls.ApiError('seerr', 404)
+            return self.requests[int(path.split('/')[1])]
+        if path.startswith('tv/'):
+            return {'name': 'A Show', 'firstAirDate': '2020-01-01', 'mediaInfo': {'seasons': self.seasons}}
+        return {'title': 'Tom & Jerry', 'releaseDate': '2024-01-01', 'posterPath': '/p.jpg'}
+
+    def arr_get(self, kind, server, path, **query):
+        if (kind, server) in self.down:
+            raise ls.ApiError(self.servers[kind][server]['name'])
+        self.last_server = server
+        if path == 'queue':
+            return {'records': self.queue if kind == ('tv' if self.episodes else 'movie') else []}
+        if path.startswith('history'):
+            return self.grabs
+        return {'movie': [self.movie], 'series': [{'id': 9}], 'episode': self.episodes}[path]
+
+    def sab(self, mode, **query):
+        return {'slots': self.slots, 'kbpersec': '42000'} if mode == 'queue' else {'slots': self.history}
+
+    def plex(self, path, **query):
+        if path == '/library/sections':
+            return {'Directory': [{'key': '2', 'type': 'movie'}, {'key': '1', 'type': 'show'}]}
+        if path.endswith('allLeaves'):
+            return {'Metadata': self.leaves}
+        return {'Metadata': [{'ratingKey': '55', 'Guid': [{'id': 'tmdb://5'}]}] if self.on_plex else []}
+
+    def send(self, method, **body):
+        if self.fail:
+            error, self.fail = self.fail, None
+            raise error
+        self.sent.append((method, body))
+        return {'message_id': len(self.sent)}
+
+    def texts(self):
+        return [b.get('caption') or b.get('text') for _, b in self.sent]
+
+
+class EngineCase(unittest.TestCase):
+    def setUp(self):
+        self.now = 1_800_000_000.0
+        self.api = FakeApi()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.engine = self.make()
+        self.engine.cycle()   # first run on an empty Seerr
+
+    def make(self):
+        return ls.Engine(self.api, Path(self.dir.name) / 'state.json', clock=lambda: self.now, log=lambda *_: None)
+
+    def step(self, seconds=15):
+        self.now += seconds
+        return self.engine.cycle()
+
+    def record(self, state='downloading', **extra):
+        return {'id': 1, 'movieId': 7, 'downloadId': 'n1', 'size': 8 * GB, 'sizeleft': 4 * GB, 'status': 'downloading',
+                'trackedDownloadState': state, 'quality': {'quality': {'name': 'WEBDL-1080p'}}, **extra}
+
+    def test_full_movie_life_uses_one_card_and_one_ready_reply(self):
+        self.api.add(1)
+        self.step()
+        # Grab is visible in history before Radarr's queue lists it.
+        self.api.grabs = [{'downloadId': 'n1', 'quality': {'quality': {'name': 'WEBDL-1080p'}}, 'data': {'size': str(8 * GB)}}]
+        self.api.slots = [{'nzo_id': 'n1', 'status': 'Downloading', 'mb': '8192', 'mbleft': '3112', 'timeleft': '0:03:00'}]
+        self.step()
+        self.assertIn('62%', self.api.texts()[-1])
+        self.assertIn('about 3 min left', self.api.texts()[-1])
+        self.api.queue, self.api.slots = [self.record()], []
+        self.api.history = [{'nzo_id': 'n1', 'status': 'Extracting'}]
+        self.step()
+        self.assertIn('unpacking', self.api.texts()[-1])
+        self.api.history = [{'nzo_id': 'n1', 'status': 'Completed'}]
+        self.api.queue = [self.record('importPending', status='completed')]
+        self.step()
+        self.assertIn('adding to the library', self.api.texts()[-1])
+        self.api.queue, self.api.movie = [], {**self.api.movie, 'hasFile': True}
+        self.step()
+        self.assertIn('waiting for Plex', self.api.texts()[-1])
+        self.api.on_plex = True
+        self.step()
+        self.step()
+        methods = [m for m, _ in self.api.sent]
+        self.assertEqual(methods.count('sendPhoto'), 1)
+        self.assertEqual(methods.count('sendMessage'), 1)
+        self.assertEqual(self.api.sent[-1][1]['reply_parameters']['message_id'], 1)
+        self.assertIn('%2Flibrary%2Fmetadata%2F55', str(self.api.sent[-1][1]['reply_markup']))
+        self.assertEqual(self.engine.state['cards'], {})
+
+    def test_requests_open_at_install_stay_quiet_until_they_move(self):
+        self.api.add(1), self.api.add(2, status=5)
+        (Path(self.dir.name) / 'state.json').unlink()
+        self.engine = self.make()
+        self.engine.cycle()
+        self.step(3600)
+        self.assertEqual(self.api.sent, [])
+        self.api.queue = [self.record()]
+        self.api.slots = [{'nzo_id': 'n1', 'status': 'Downloading', 'mb': '100', 'mbleft': '50', 'timeleft': '0:01:00'}]
+        self.step()
+        self.assertEqual([m for m, _ in self.api.sent], ['sendPhoto'])
+
+    def test_restart_keeps_editing_the_same_card(self):
+        self.api.add(1)
+        self.step()
+        self.engine = self.make()
+        self.api.queue = [self.record()]
+        self.step()
+        self.assertEqual([m for m, _ in self.api.sent], ['sendPhoto', 'editMessageCaption'])
+
+    def test_blocked_import_alerts_once_and_only_when_it_persists(self):
+        self.api.add(1)
+        self.step()
+        self.api.queue = [self.record('importBlocked', status='completed', statusMessages=[{'messages': ['Matched by ID']}])]
+        self.step()
+        self.assertNotIn('⚠️', self.api.texts()[-1])
+        for _ in range(30):
+            self.step(60)
+        alerts = [b for m, b in self.api.sent if m == 'sendMessage']
+        self.assertEqual(len(alerts), 1)
+        self.assertTrue(any('Matched by ID' in t for t in self.api.texts()))
+
+    def test_season_card_counts_episodes_and_ignores_other_seasons(self):
+        aired, future = '2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z'
+        ep = lambda i, s, n, has, air=aired: {'id': i, 'seasonNumber': s, 'episodeNumber': n, 'hasFile': has, 'monitored': True, 'airDateUtc': air}
+        self.api.episodes = [ep(1, 1, 1, True), ep(2, 1, 2, False), ep(3, 2, 1, False), ep(4, 1, 3, False, future)]
+        self.api.queue = [{'id': i, 'episodeId': i, 'downloadId': f'n{i}', 'size': GB, 'sizeleft': GB, 'status': 'downloading'} for i in (2, 3)]
+        self.api.add(1, kind='tv', seasons=[{'seasonNumber': 1}])
+        self.step()
+        self.assertIn('1 of 2 aired episodes ready', self.api.texts()[-1])
+        self.assertIn('1.0 GB', self.api.texts()[-1])
+        self.api.queue, self.api.on_plex = [], True
+        self.api.episodes[1]['hasFile'] = True
+        self.api.leaves = [{'parentIndex': 1, 'index': 1}]
+        self.step()
+        self.assertIn('waiting for Plex', self.api.texts()[-1])
+        self.api.leaves.append({'parentIndex': 1, 'index': 2})
+        self.step()
+        self.assertTrue(any('2 episodes available' in t and 'as they air' in t for t in self.api.texts()))
+        self.assertIn('is ready on Plex', self.api.texts()[-1])
+
+    def test_season_pack_is_counted_once(self):
+        pack = [self.record(id=i) for i in range(8)]
+        snap = {'slots': {}, 'history': {}}
+        self.assertEqual(len(self.engine.downloads('movie', pack, [], snap)), 1)
+
+    def test_rate_limit_pauses_and_then_recovers(self):
+        self.api.add(1)
+        self.api.fail = ls.ApiError('telegram', 429, retry_after=40)
+        self.assertFalse(self.step())
+        self.step(15)
+        self.assertEqual(self.api.sent, [])
+        self.step(30)
+        self.assertEqual(len(self.api.sent), 1)
+
+    def test_many_downloads_stay_under_the_telegram_limit(self):
+        for i in range(1, 13):
+            self.api.add(i)
+        self.api.queue = [self.record()]
+        for n in range(60):
+            self.api.slots = [{'nzo_id': 'n1', 'status': 'Downloading', 'mb': '1000', 'mbleft': str(1000 - n), 'timeleft': '0:09:00'}]
+            self.step(10)
+            self.assertLessEqual(len([t for t in self.engine.calls if self.now - t < 60]), ls.TELEGRAM_PER_MINUTE + 1)
+
+    def test_deleted_card_is_not_reposted(self):
+        self.api.add(1)
+        self.step()
+        self.api.queue = [self.record()]
+        self.api.fail = ls.ApiError('telegram', 400, 'Bad Request: message to edit not found')
+        self.step()
+        self.step(60)
+        self.assertEqual(len(self.api.sent), 1)
+
+    def test_long_wait_posts_a_new_card_when_the_download_starts(self):
+        self.api.movie['isAvailable'] = False
+        self.api.add(1)
+        self.step()
+        self.assertIn('Not out yet', self.api.texts()[-1])
+        self.now += 5 * 86400
+        self.api.queue = [self.record()]
+        self.step()
+        self.assertEqual([m for m, _ in self.api.sent], ['sendPhoto', 'editMessageCaption', 'sendPhoto'])
+
+    def test_declined_then_approved_gets_a_card_again(self):
+        self.api.add(1)
+        self.step()
+        self.api.requests[1]['status'] = 3
+        self.step()
+        self.assertIn('declined', self.api.texts()[-1])
+        self.api.requests[1]['status'] = 2
+        self.step()
+        self.assertEqual(self.api.sent[-1][0], 'sendPhoto')
+
+    def test_slow_plex_is_checked_once_a_minute(self):
+        self.api.add(1)
+        self.api.movie['hasFile'] = True
+        self.step()
+        self.step(ls.SLOW_LIBRARY_SECONDS + 1)
+        checked = self.engine.state['cards']['1']['checked']
+        self.step(15)
+        self.assertEqual(self.engine.state['cards']['1']['checked'], checked)
+        self.step(60)
+        self.assertGreater(self.engine.state['cards']['1']['checked'], checked)
+
+    def test_old_open_requests_take_turns_but_a_queued_title_goes_first(self):
+        for i in range(1, 31):
+            self.api.add(i)
+        (Path(self.dir.name) / 'state.json').unlink()
+        self.engine = self.make()
+        self.engine.cycle()
+        cards = self.engine.state['cards']
+        self.step(120)
+        self.assertEqual(sum(c['checked'] == self.now for c in cards.values()), ls.IDLE_PER_CYCLE)
+        for _ in range(8):
+            self.step(10)
+        self.assertTrue(all(self.now - c['checked'] < 100 for c in cards.values()))
+        cards['30'].update(arr_id=99, server=1, kind='movie')
+        cards['30']['checked'] = self.now
+        self.api.queue = [self.record(movieId=99)]
+        self.step(10)
+        self.assertEqual(cards['30']['checked'], self.now)
+
+    def test_dropped_connection_is_retried_but_refusals_and_sends_are_not(self):
+        calls, original = [], ls.http_json
+        self.addCleanup(setattr, ls, 'http_json', original)
+
+        def flaky(service, *args, **kwargs):
+            calls.append(service)
+            if len(calls) == 1:
+                raise ls.ApiError(service)
+            return {'ok': True}
+        ls.http_json = flaky
+        self.assertEqual(ls.read_json('radarr', 'u', {}), {'ok': True})
+        self.assertEqual(len(calls), 2)
+
+        def refused(service, *args, **kwargs):
+            calls.append(service)
+            raise ls.ApiError(service, 401)
+        ls.http_json = refused
+        with self.assertRaises(ls.ApiError):
+            ls.read_json('radarr', 'u', {})
+        self.assertEqual(len(calls), 3)
+
+    def test_torrent_progress_comes_from_radarr_without_sabnzbd(self):
+        self.api.has_sab = False
+        self.api.add(1)
+        self.api.queue = [self.record(timeleft='1.02:30:00')]
+        self.step()
+        self.assertIn('50%', self.api.texts()[-1])
+        self.assertIn('about 26 hr 30 min left', self.api.texts()[-1])
+        self.api.queue = [self.record(status='warning')]
+        self.step()
+        self.assertIn('stalled', self.api.texts()[-1])
+
+    def test_4k_request_uses_the_4k_server_and_status(self):
+        self.api.servers['movie'][2] = {'name': 'radarr', 'is4k': True, 'default': True}
+        self.api.add(1, is4k=True)
+        self.api.requests[1]['media'].update(status=5, status4k=3)
+        self.step()
+        self.assertEqual(self.engine.state['cards']['1']['server'], 2)
+        self.assertIn('4K', self.api.texts()[-1])
+        self.assertNotIn('Ready', self.api.texts()[-1])
+
+    def test_one_broken_server_does_not_stop_the_others(self):
+        self.api.down = {('tv', 1)}
+        self.api.add(1)
+        self.assertFalse(self.step())
+        self.assertEqual(len(self.api.sent), 1)
+
+    def test_jellyfin_show_waits_for_seerr_and_drops_a_refused_link(self):
+        self.api.media_server, self.api.plex_token = 'Jellyfin', ''
+        self.api.episodes = [{'id': 1, 'seasonNumber': 1, 'episodeNumber': 1, 'hasFile': True, 'monitored': True, 'airDateUtc': '2020-01-01T00:00:00Z'}]
+        self.api.add(1, kind='tv', seasons=[{'seasonNumber': 1}])
+        self.api.requests[1]['media']['mediaUrl'] = 'http://jellyfin:8096/x'
+        self.step()
+        self.assertIn('waiting for Jellyfin', self.api.texts()[-1])
+        self.api.seasons = [{'seasonNumber': 1, 'status': 5}]
+        original = self.api.send
+
+        def refuse_button(method, **body):
+            if body.get('reply_markup'):
+                raise ls.ApiError('telegram', 400, 'Wrong HTTP URL')
+            return original(method, **body)
+        self.api.send = refuse_button
+        self.step()
+        self.assertIn('is ready on Jellyfin', self.api.texts()[-1])
+        self.assertEqual(self.engine.state['cards'], {})
+
+    def test_settings_come_from_seerr(self):
+        original = ls.read_json
+        self.addCleanup(setattr, ls, 'read_json', original)
+        radarr = {'id': 3, 'hostname': 'radarr', 'port': 7878, 'apiKey': 'k', 'useSsl': False, 'baseUrl': '/r', 'isDefault': True, 'is4k': False}
+        replies = {'telegram': {'options': {'botAPI': 't', 'chatId': '-1', 'messageThreadId': '9'}}, 'radarr': [radarr], 'sonarr': [],
+                   'public': {'mediaServerType': 2}}
+        ls.read_json = lambda service, url, headers: replies[url.rsplit('/', 1)[1]]
+        services = ls.Services({'SEERR_URL': 'http://seerr:5055/', 'SEERR_API_KEY': 'k'})
+        services.reload()
+        self.assertEqual(services.servers['movie'][3]['url'], 'http://radarr:7878/r')
+        self.assertEqual(services.telegram, {'token': 't', 'chat': '-1', 'thread': 9})
+        self.assertEqual((services.media_server, services.has_sab), ('Jellyfin', False))
+
+    def test_removed_request_closes_its_card(self):
+        self.api.add(1)
+        self.step()
+        self.api.requests.clear()
+        self.step()
+        self.assertIn('removed', self.api.texts()[-1])
+        self.assertEqual(self.engine.state['cards'], {})
+
+    def test_text_is_escaped_and_errors_hold_no_url(self):
+        self.api.add(1)
+        self.step()
+        self.assertIn('Tom &amp; Jerry', self.api.texts()[0])
+        self.assertIn('Sam &lt;3', self.api.texts()[0])
+        with self.assertRaises(ls.ApiError) as caught:
+            ls.http_json('sabnzbd', 'http://127.0.0.1:1/api?apikey=hunter2', timeout=1)
+        self.assertNotIn('hunter2', str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+
+
+if __name__ == '__main__':
+    unittest.main()

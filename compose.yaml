@@ -1,0 +1,14 @@
+services:
+  seerr-live-status:
+    image: ghcr.io/arashvakil/seerr-live-status:latest
+    container_name: seerr-live-status
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - live-status-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  live-status-data:

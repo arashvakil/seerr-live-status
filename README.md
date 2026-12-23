@@ -7,11 +7,12 @@ Seerr's Telegram notifications tell you a request was approved, then nothing unt
 ```
 Dune: Part Two (2024)
 
-🙋 Requested by Sam · 7:42 PM
-🔎 Found a 1080p version (8.4 GB) · 7:43 PM
+7:42 PM  Requested by Sam
+7:43 PM  Found a 1080p version
 
 ▰▰▰▰▰▰▱▱▱▱ 62%
-Downloading now, about 3 min left, 41 MB/s
+About 3 min left
+5.2 of 8.4 GB at 41 MB/s
 
 This message updates live
 ```

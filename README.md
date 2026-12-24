@@ -4,6 +4,10 @@
 
 ![Three Telegram chats: a TV season at 58%, a movie that is ready on Plex, and a movie that is not out yet](docs/cards.png)
 
+The same cards on Discord:
+
+![A Discord channel with a TV season at 58% and a movie that is ready on Plex, followed by a message linking to its card](docs/discord.png)
+
 Seerr's own notifications tell you a request was approved, then nothing until it is available. This fills the gap with a live card: what was found, how far along it is, and when it will be done.
 
 <img src="docs/live.gif" alt="A card updating from looking for a version, through downloading, to ready on Plex" width="330" align="right">
@@ -41,7 +45,7 @@ This is an independent project, not affiliated with Seerr.
 
 | | |
 |---|---|
-| Chat | Telegram, and Discord through a webhook. Discord is new and has been tested against a simulated server |
+| Chat | Telegram, and Discord through a webhook. Both tested |
 | Request manager | Seerr. Overseerr and Jellyseerr have a similar API but are untested |
 | Media server | Plex, tested. Jellyfin and Emby use Seerr's own availability check and have only been tested with simulated data |
 | Usenet | SABnzbd, with live percent, speed and unpacking |

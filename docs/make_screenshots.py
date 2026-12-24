@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild docs/cards.png and docs/live.gif from the bot's real card text.
+"""Rebuild docs/cards.png, docs/discord.png and docs/live.gif from the bot's real card text.
 
 Needs Google Chrome (set CHROME if it is not in the macOS default place) and ffmpeg.
 The films are invented and the posters are drawn here, so nothing is borrowed.
@@ -49,7 +49,13 @@ CSS = '''*{box-sizing:border-box;margin:0}body{font-family:-apple-system,"SF Pro
 .top{height:104px;padding:14px 26px 0;display:flex;justify-content:space-between;font-weight:600;font-size:15px}.isle{width:104px;height:30px;background:#000;border-radius:16px;margin-top:-3px}
 .name{position:absolute;top:54px;left:50%;transform:translateX(-50%);background:#22222e;border-radius:22px;padding:5px 26px;text-align:center;font-weight:600;font-size:16px;white-space:nowrap}.name small{display:block;font-weight:400;font-size:12px;color:#9a9aad}
 .card{width:330px;margin:10px 0 0 10px;border-radius:18px 18px 18px 5px;overflow:hidden;background:#262536}.card svg{display:block;width:100%;height:372px}.text{padding:10px 12px 8px;font-size:16.500px;line-height:1.34;white-space:pre-wrap}.text .gap{height:9px}
-.meta{text-align:right;font-size:12px;color:#8d8da3;margin-top:2px}.reply{width:max-content;max-width:330px;margin:8px 0 0 10px;border-radius:18px 18px 18px 5px;background:#262536;padding:8px 12px;font-size:16.500px}.quote{border-left:3px solid #8b7bff;background:#34324a;border-radius:5px;padding:3px 9px;font-size:13.500px;color:#cfcbe6;margin-bottom:5px}'''
+.meta{text-align:right;font-size:12px;color:#8d8da3;margin-top:2px}.reply{width:max-content;max-width:330px;margin:8px 0 0 10px;border-radius:18px 18px 18px 5px;background:#262536;padding:8px 12px;font-size:16.500px}.quote{border-left:3px solid #8b7bff;background:#34324a;border-radius:5px;padding:3px 9px;font-size:13.500px;color:#cfcbe6;margin-bottom:5px}
+.discord{width:640px;zoom:1.36;border-radius:12px;background:#1a1a1e;box-shadow:0 0 0 1px #3a3a44,0 24px 60px rgba(0,0,0,.45);font-family:"gg sans","Helvetica Neue",Helvetica,sans-serif;font-size:14px;line-height:1.25;overflow:hidden;padding-bottom:18px}
+.room{padding:13px 18px;border-bottom:1px solid #2c2c33;font-weight:600;font-size:15px}.room b{color:#8a8a94;font-weight:500;margin-right:7px}
+.message{display:flex;gap:14px;padding:14px 18px 0}.face{flex:none;width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#6a5af9,#b8577a);display:grid;place-items:center;font-size:21px}
+.who{font-weight:600;font-size:15px;margin-bottom:4px}.who i{font-style:normal;font-size:10px;background:#5865f2;border-radius:4px;padding:1px 5px;margin:0 6px;vertical-align:1px}.who small{font-weight:400;font-size:11px;color:#8a8a94}
+.embed{display:flex;gap:18px;width:400px;background:#242429;border:1px solid #303036;border-left:4px solid;border-radius:4px;padding:10px 14px 13px 11px}.embed .words{flex:1}.embed h4{font-size:15px;margin-bottom:7px}.embed .gap{height:14px}.embed svg{flex:none;width:62px;height:79px;border-radius:4px}
+.edited{font-size:10px;color:#8a8a94;margin:4px 0}.link{display:inline-block;margin-top:2px;background:#2f3260;color:#c9cdfb;border-radius:3px;padding:1px 5px;font-weight:500}'''
 
 
 def card(stage, facts, minutes, events=()):
@@ -66,6 +72,15 @@ def bubble(poster, text, minutes, edited=True):
     lines = ''.join(f'<div>{line}</div>' if line else '<div class="gap"></div>' for line in text.split('\n'))
     stamp = ('edited ' if edited else '') + ls.when(START + minutes * 60, False)
     return f'<div class="card">{poster}<div class="text">{lines}<div class="meta">{stamp}</div></div></div>'
+
+
+def message(poster, stage, text, minutes, news=''):
+    title, _, rest = text.partition('\n')
+    lines = ''.join(f'<div>{line}</div>' if line else '<div class="gap"></div>' for line in rest.strip('\n').split('\n'))
+    if news:
+        news = f'<div class="edited">(edited)</div>{news}<br><span class="link"># movie-night › 💬</span>'
+    return (f'<div class="message"><div class="face">🍿</div><div><div class="who">Seerr<i>APP</i><small>{ls.when(START + minutes * 60, False)}</small></div>'
+            f'<div class="embed" style="border-left-color:#{ls.discord_color(stage):06x}"><div class="words"><h4>{title}</h4>{lines}</div>{poster}</div>{news}</div></div>')
 
 
 def phone(content, minutes):
@@ -108,6 +123,10 @@ def main():
     reply = f'<div class="reply"><div class="quote">Harbor Light (2025)</div>{ls.announcement("ready", FILM)}</div>'
     body = phone(bubble(SPACE, tv, 6), 6) + phone(film('ready', 7) + reply, 7) + phone(bubble(FOREST, fox, 0, False), 0)
     shoot(body, DOCS / 'cards.png', 1440, 960)
+
+    ready = card('ready', {**FILM, 'downloads': []}, 7, [('downloading', 1, {'downloads': [job('downloading', 8000)]}), ('unpacking', 5, {'downloads': [job('unpacking', 0)]})])
+    chat = message(SPACE, 'downloading', tv, 0) + message(SEA, 'ready', ready, 0, ls.announcement('ready', FILM))
+    shoot(f'<div class="discord"><div class="room"><b>#</b>movie-night</div>{chat}</div>', DOCS / 'discord.png', 1040, 820)
 
     frames = [('searching', 0, 0, 1.4)] + [('downloading', 1 + i * .5, 8600 * (1 - p), .55) for i, p in enumerate((.03, .16, .29, .42, .55, .68, .81, .94))]
     frames += [('unpacking', 5, 0, 1.3), ('importing', 6, 0, 1.3), ('library', 6, 0, 1.3), ('ready', 7, 0, 3)]

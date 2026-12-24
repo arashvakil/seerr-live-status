@@ -1,8 +1,12 @@
+import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,6 +20,7 @@ class FakeApi:
 
     def __init__(self):
         self.telegram = {'token': 't', 'chat': '-1001', 'thread': None}
+        self.discord, self.problems = None, []
         self.plex_token, self.media_server, self.has_sab = 'x', 'Plex', True
         self.servers = {'movie': {1: {'name': 'radarr', 'is4k': False, 'default': True}},
                         'tv': {1: {'name': 'sonarr', 'is4k': False, 'default': True}}}
@@ -209,7 +214,7 @@ class EngineCase(unittest.TestCase):
         for n in range(60):
             self.api.slots = [{'nzo_id': 'n1', 'status': 'Downloading', 'mb': '1000', 'mbleft': str(1000 - n), 'timeleft': '0:09:00'}]
             self.step(10)
-            self.assertLessEqual(len([t for t in self.engine.calls if self.now - t < 60]), ls.TELEGRAM_PER_MINUTE + 1)
+            self.assertLessEqual(len([t for t in self.engine.all_channels['telegram'].calls if self.now - t < 60]), ls.TELEGRAM_PER_MINUTE + 1)
 
     def test_deleted_card_is_not_reposted(self):
         self.api.add(1)
@@ -447,6 +452,206 @@ class EngineCase(unittest.TestCase):
             ls.http_json('sabnzbd', 'http://127.0.0.1:1/api?apikey=hunter2', timeout=1)
         self.assertNotIn('hunter2', str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)
+
+
+class FakeDiscord(BaseHTTPRequestHandler):
+    """The parts of Discord's webhook API the bot uses, with its refusals."""
+
+    def log_message(self, *_):
+        pass
+
+    def handle_any(self):
+        hub, url = self.server, urllib.parse.urlsplit(self.path)
+        length = int(self.headers.get('Content-Length') or 0)
+        body = json.loads(self.rfile.read(length)) if length else None
+        query = dict(urllib.parse.parse_qsl(url.query))
+        hub.calls.append((self.command, url.path, query, body))
+        if not self.headers['User-Agent'].startswith('DiscordBot ('):
+            return self.reply(403, {})
+        if hub.fail:
+            return self.reply(*hub.fail.pop(0))
+        if not url.path.startswith('/api/v10/webhooks/42/tok-en'):
+            return self.reply(404, {'message': 'Unknown Webhook', 'code': 10015})
+        if self.command == 'GET':
+            return self.reply(200, {'guild_id': '77'})
+        if self.command == 'POST':
+            hub.count += 1
+            hub.messages[str(hub.count)] = body
+            return self.reply(200, {'id': str(hub.count), 'channel_id': '88'})
+        id = url.path.rsplit('/', 1)[1]
+        if id not in hub.messages:
+            return self.reply(404, {'message': 'Unknown Message', 'code': 10008})
+        if self.command == 'DELETE':
+            del hub.messages[id]
+            return self.reply(204)
+        hub.messages[id] = body
+        self.reply(200, {'id': id, 'channel_id': '88'})
+
+    do_GET = do_POST = do_PATCH = do_DELETE = handle_any
+
+    def reply(self, code, payload=None):
+        content = b'' if payload is None else json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header('Content-Length', str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+
+class DiscordCase(EngineCase):
+    """Inherits every Telegram test too: they must hold with Discord running beside it."""
+
+    def setUp(self):
+        self.hub = HTTPServer(('127.0.0.1', 0), FakeDiscord)
+        self.hub.calls, self.hub.messages, self.hub.count, self.hub.fail = [], {}, 0, []
+        threading.Thread(target=self.hub.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True).start()
+        self.addCleanup(self.hub.server_close)
+        self.addCleanup(self.hub.shutdown)
+        super().setUp()
+        self.connect()
+
+    def connect(self, id='42', thread=None):
+        self.api.discord = {'url': f'http://127.0.0.1:{self.hub.server_port}/api/v10/webhooks/{id}/tok-en', 'id': id,
+                            'thread': thread, 'name': 'Seerr', 'avatar': None}
+        self.api.send_discord = lambda *args: ls.Services.send_discord(self.api, *args)
+        self.engine.cycle()
+
+    def methods(self):
+        return [call[0] for call in self.hub.calls]
+
+    def card(self, id='1'):
+        return self.hub.messages[id]['embeds'][0]
+
+    def test_discord_only_movie_life(self):
+        self.api.telegram = None
+        self.connect(thread='99')
+        self.api.add(1)
+        self.step()
+        self.assertEqual(self.card()['title'], 'Tom & Jerry (2024)')
+        self.assertIn('Requested by Sam \\<3', self.card()['description'])
+        self.assertTrue(self.card()['thumbnail']['url'].endswith('/p.jpg'))
+        self.api.queue = [self.record()]
+        self.api.slots = [{'nzo_id': 'n1', 'status': 'Downloading', 'mb': '8192', 'mbleft': '3112', 'timeleft': '0:03:00'}]
+        self.step()
+        self.assertIn('62%', self.card()['description'])
+        self.api.queue, self.api.slots = [], []
+        self.api.movie['hasFile'] = self.api.on_plex = True
+        self.step()
+        self.assertEqual(self.card()['color'], ls.discord_color('ready'))
+        self.assertEqual(self.hub.messages['2']['content'],
+                         '🍿 **Tom & Jerry** is ready on Plex\nhttps://discord.com/channels/77/88/1')
+        self.assertEqual(self.hub.messages['2']['allowed_mentions'], {'parse': []})
+        self.assertEqual({c[2].get('thread_id') for c in self.hub.calls if c[0] != 'GET'}, {'99'})
+        self.assertEqual((self.engine.state['cards'], self.api.sent), ({}, []))
+
+    def test_discord_failure_does_not_stop_telegram(self):
+        self.api.add(1)
+        self.connect(id='13')   # a webhook someone deleted
+        self.assertFalse(self.step())
+        self.api.queue = [self.record()]
+        self.assertFalse(self.step())
+        self.assertIn('%', self.api.texts()[-1])
+        self.api.queue = []
+        self.api.movie['hasFile'] = self.api.on_plex = True
+        self.step()
+        self.assertIn('is ready on Plex', self.api.texts()[-1])
+        sent = len(self.api.sent)
+        self.assertIn('1', self.engine.state['cards'])   # still hoping Discord returns
+        self.step(ls.GIVE_UP_SECONDS + 1)
+        self.assertEqual((self.engine.state['cards'], len(self.api.sent)), ({}, sent))
+
+    def test_telegram_failure_does_not_stop_discord_and_is_caught_up(self):
+        self.api.add(1)
+        self.api.fail = ls.ApiError('telegram')
+        self.assertFalse(self.step())
+        self.assertEqual((len(self.hub.messages), len(self.api.sent)), (1, 0))
+        self.assertTrue(self.step())
+        self.assertEqual((len(self.hub.messages), len(self.api.sent)), (1, 1))
+
+    def test_old_message_limit_swaps_in_a_silent_card(self):
+        self.api.add(1)
+        self.step()
+        self.api.queue = [self.record()]
+        self.hub.fail = [(429, {'message': 'Maximum number of edits', 'code': ls.OLD_MESSAGE_LIMIT, 'retry_after': 900})]
+        self.assertTrue(self.step())
+        self.assertEqual(list(self.hub.messages), ['2'])
+        self.assertEqual(self.hub.messages['2']['flags'], ls.SILENT)
+        self.api.queue = [self.record(sizeleft=1 * GB)]
+        self.api.slots = []
+        self.step()
+        self.assertEqual(self.methods()[-1], 'PATCH')   # the channel was not paused
+
+    def test_discord_rate_limit_pauses_only_discord(self):
+        self.api.add(1)
+        self.hub.fail = [(429, {'message': 'rate limited', 'retry_after': 40.5, 'global': False})]
+        self.step()
+        self.assertEqual((len(self.api.sent), len(self.hub.calls)), (1, 1))
+        self.step(30)
+        self.assertEqual(len(self.hub.calls), 1)
+        self.step(15)
+        self.assertEqual(len(self.hub.messages), 1)
+
+    def test_deleted_discord_card_stays_deleted(self):
+        self.api.add(1)
+        self.step()
+        self.hub.messages.clear()
+        self.api.queue = [self.record()]
+        self.assertTrue(self.step())
+        self.step(60)
+        self.assertEqual(self.hub.messages, {})
+
+    def test_changed_webhook_waits_for_news_before_posting_again(self):
+        self.api.add(1)
+        self.step()
+        self.engine.state['cards']['1']['posts']['discord']['chat'] = '41'
+        self.step(60)
+        self.assertEqual(self.methods(), ['POST'])
+        self.api.queue = [self.record()]
+        self.step()
+        self.assertEqual(self.methods(), ['POST', 'POST'])
+
+    def test_state_saved_by_1_0_keeps_its_card_and_discord_joins_on_news(self):
+        card = {'since': self.now, 'quiet': False, 'title': 'Tom & Jerry', 'year': '2024', 'poster': '/p.jpg', 'kind': 'movie', 'tmdb': 5,
+                'arr_id': 7, 'server': 1, 'stage': 'searching', 'shown': 'searching', 'message': 500, 'chat': '-1001', 'photo': True,
+                'posted': self.now, 'edited': self.now, 'text': 'old'}
+        (Path(self.dir.name) / 'state.json').write_text(json.dumps({'first_id': 0, 'cards': {'1': card}, 'closed': []}))
+        self.api.add(1)
+        self.engine = self.make()
+        self.step()
+        self.assertEqual([(m, b['message_id']) for m, b in self.api.sent], [('editMessageCaption', 500)])
+        self.assertEqual(self.hub.messages, {})
+        self.api.queue = [self.record()]
+        self.step()
+        self.assertEqual((self.api.sent[-1][1]['message_id'], len(self.hub.messages)), (500, 1))
+
+    def test_channel_choice(self):
+        original = ls.read_json
+        self.addCleanup(setattr, ls, 'read_json', original)
+        hook = 'https://discord.com/api/webhooks/42/tok-en'
+        both = {'telegram': {'options': {'botAPI': 't', 'chatId': '-1'}}, 'discord': {'options': {'webhookUrl': hook, 'webhookThreadId': '9'}}}
+
+        def load(replies, **env):
+            ls.read_json = lambda service, url, headers: replies.get(url.rsplit('/', 1)[1], {})
+            services = ls.Services({'SEERR_URL': 'http://s', 'SEERR_API_KEY': 'k', **env})
+            services.load_channels()
+            return bool(services.telegram), services.discord and services.discord['thread'], len(services.problems)
+        self.assertEqual(load(both), (True, None, 0))   # an update must not start posting to Discord by itself
+        self.assertEqual(load({'discord': both['discord']}), (False, '9', 0))
+        self.assertEqual(load(both, CHANNELS='telegram, Discord'), (True, '9', 0))
+        self.assertEqual(load(both, CHANNELS='discord'), (False, '9', 0))
+        self.assertEqual(load(both, DISCORD_WEBHOOK_URL=hook + '?thread_id=5'), (True, '5', 0))
+        self.assertEqual(load({'telegram': both['telegram']}, CHANNELS='telegram,discord'), (True, None, 1))
+        self.assertEqual(load(both, DISCORD_WEBHOOK_URL='https://discord.com/nope'), (True, None, 1))
+        for replies, env in (({}, {}), (both, {'CHANNELS': 'slack'})):
+            with self.assertRaises(ls.SettingsError):
+                load(replies, **env)
+
+    def test_discord_markdown(self):
+        self.assertEqual(ls.discord_text('<b>M*A*S*H &amp; &lt;b&gt;</b>\n<i>live</i>\n# no_heading'),
+                         '**M\\*A\\*S\\*H & \\<b\\>**\n*live*\n\\# no\\_heading')
+
+    def test_demo_cleans_up_both_channels(self):
+        ls.demo(self.engine, 0)
+        self.assertEqual((self.hub.messages, self.api.sent[-1][0]), ({}, 'deleteMessage'))
 
 
 if __name__ == '__main__':

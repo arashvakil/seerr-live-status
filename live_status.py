@@ -637,7 +637,7 @@ class Engine:
             self.state = json.loads(self.path.read_text(encoding='utf-8'))
         except FileNotFoundError:
             self.state = {'first_id': None, 'cards': {}, 'closed': [], 'channels': []}
-        if 'channels' not in self.state:   # saved by 1.0, which only knew Telegram
+        if 'channels' not in self.state:   # saved before Discord was added
             self.state['channels'] = ['telegram']
             for card in self.state['cards'].values():
                 post = {k: card.pop(k) for k in ('message', 'chat', 'photo', 'posted', 'text', 'edited', 'shown', 'gone', 'announced') if k in card}

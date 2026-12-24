@@ -609,7 +609,7 @@ class DiscordCase(EngineCase):
         self.step()
         self.assertEqual(self.methods(), ['POST', 'POST'])
 
-    def test_state_saved_by_1_0_keeps_its_card_and_discord_joins_on_news(self):
+    def test_state_from_before_discord_keeps_its_card_and_discord_joins_on_news(self):
         card = {'since': self.now, 'quiet': False, 'title': 'Tom & Jerry', 'year': '2024', 'poster': '/p.jpg', 'kind': 'movie', 'tmdb': 5,
                 'arr_id': 7, 'server': 1, 'stage': 'searching', 'shown': 'searching', 'message': 500, 'chat': '-1001', 'photo': True,
                 'posted': self.now, 'edited': self.now, 'text': 'old'}

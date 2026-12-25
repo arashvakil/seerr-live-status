@@ -17,7 +17,7 @@ Seerr's own notifications tell you a request was approved, then nothing until it
 - **Live progress.** Percent, time left, size and speed, updated about every 12 seconds.
 - **A timeline.** When it was requested, found, downloaded and ready.
 - **Plain language.** "Found a 1080p version", not "WEBDL-1080p".
-- **Quiet by design.** Neither app notifies anyone about edits. You get one short message when a title is ready, or when it needs help.
+- **Quiet by design.** Neither app notifies anyone about edits. You get one short message when a title is ready, or when it needs help. A season that is still airing gets one when it starts and one when it is complete, not one per episode.
 - **One card per TV request**, with a count such as "4 of 8 aired episodes ready".
 - **Fits a phone.** Everyday lines are kept short enough not to wrap.
 
@@ -39,7 +39,8 @@ This is an independent project, not affiliated with Seerr.
 | ❌ That download failed | Stays on the timeline while another version is found |
 | 📦 Unpacking, 📥 Adding it to Plex, 📺 Waiting for Plex | The last steps |
 | ⚠️ Someone needs to add it by hand | The import is blocked. The reason is shown, and a reply is sent |
-| 🍿 Ready on Plex | With how long it took |
+| 🍿 Ready on Plex | With how long it took, unless it was requested before its release |
+| 🍿 First 2 episodes on Plex | The season is still airing. With the next air date, and the finale's once Sonarr knows it. A new message says when the season is complete |
 
 ## What works
 

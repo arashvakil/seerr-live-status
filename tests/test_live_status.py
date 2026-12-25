@@ -190,8 +190,134 @@ class EngineCase(unittest.TestCase):
         self.assertIn('Waiting for Plex', self.api.texts()[-1])
         self.api.leaves.append({'parentIndex': 1, 'index': 2})
         self.step()
-        self.assertTrue(any('2 episodes to watch' in t and 'More to come' in t for t in self.api.texts()))
-        self.assertIn('is ready on Plex', self.api.texts()[-1])
+        self.assertTrue(any('First 2 episodes on Plex' in t and 'Episode 3 airs Jan 1' in t for t in self.api.texts()))
+        self.assertIn('is still airing. The first 2 episodes are on Plex, with more to come', self.api.texts()[-1])
+
+    DAY = 86400
+
+    def air(self, number, days, has=False, finale=None, season=1):
+        aired = ls.datetime.fromtimestamp(1_800_000_000 + days * self.DAY, ls.timezone.utc)   # Jan 15, 2027
+        return {'id': season * 100 + number, 'seasonNumber': season, 'episodeNumber': number, 'hasFile': has, 'monitored': True,
+                'airDateUtc': f'{aired:%Y-%m-%dT%H:%M:%SZ}', **({'finaleType': finale} if finale else {})}
+
+    def start_season(self, episodes, seasons=(1,), status=2):
+        self.api.episodes, self.api.on_plex = episodes, True
+        self.on_plex()
+        self.api.add(1, status=status, kind='tv', seasons=[{'seasonNumber': n} for n in seasons])
+        self.step()
+
+    def on_plex(self):
+        self.api.leaves = [{'parentIndex': e['seasonNumber'], 'index': e['episodeNumber']} for e in self.api.episodes if e['hasFile']]
+
+    def test_season_posts_when_it_starts_and_when_it_is_complete(self):
+        self.start_season([self.air(1, -.1, True), self.air(2, -.1, True), self.air(3, 7), self.air(4, 14, finale='season')])
+        card = self.api.texts()[-1]   # posted fresh, so it needs no separate alert
+        for line in ('🍿 Jan 15', 'First 2 episodes on Plex', '📅 Episode 3 airs Jan 22', '🏁 Finale airs Jan 29 (episode 4)', "🔔 I'll post when it's complete"):
+            self.assertIn(line, card.replace('🍿 8:00 AM UTC', '🍿 Jan 15'))
+        self.assertNotIn('That took', card)
+        self.assertEqual(self.engine.state['cards'], {})
+        sent = len(self.api.sent)
+        self.step(7.5 * self.DAY)
+        self.api.episodes[2]['hasFile'] = True
+        self.on_plex()
+        self.step(self.DAY)
+        self.assertEqual(len(self.api.sent), sent)   # quiet in between
+        self.engine = self.make()
+        self.step(6 * self.DAY)
+        self.api.episodes[3]['hasFile'] = True   # imported, but Plex has not listed it
+        self.step(self.DAY)
+        self.assertEqual(len(self.api.sent), sent)
+        self.on_plex()
+        self.step(ls.SEASON_POLL_SECONDS)
+        self.step(ls.SEASON_POLL_SECONDS)
+        self.assertEqual(self.api.texts()[sent:], ['🎉 <b>A Show</b> Season 1 is complete! All 4 episodes are on Plex'])
+        self.assertEqual(self.api.sent[-1][1]['reply_parameters']['message_id'], 1)
+        self.assertEqual(self.engine.state['seasons'], {})
+
+    def test_season_start_alert(self):
+        self.start_season([self.air(1, 1), self.air(2, 8)])
+        self.assertIn('First episode Jan 16', self.api.texts()[-1])
+        self.now += 2 * self.DAY
+        self.api.episodes[0]['hasFile'] = True
+        self.on_plex()
+        self.step()
+        self.assertEqual(self.api.texts()[-1], '🍿 <b>A Show</b> has started! The first episode is on Plex, with more to come')
+
+    def test_episodes_that_arrive_before_their_air_time(self):
+        self.start_season([self.air(1, .5, True), self.air(2, .5, True), self.air(3, 7, finale='season')])
+        self.assertIn('First 2 episodes on Plex', self.api.texts()[-1])
+        self.assertNotIn('Episode 1 airs', self.api.texts()[-1])
+        self.assertIn('Finale airs Jan 22 (episode 3)', self.api.texts()[-1])
+        self.api.episodes[2]['hasFile'] = True
+        self.on_plex()
+        self.step(6.5 * self.DAY)
+        self.assertIn('All 3 episodes', self.api.texts()[-1])
+
+    def test_season_without_a_marked_finale_waits_for_more_episodes(self):
+        self.start_season([self.air(1, -.1, True), self.air(2, 7)])
+        sent = len(self.api.sent)
+        self.api.episodes[1]['hasFile'] = True
+        self.on_plex()
+        self.step(8 * self.DAY)
+        self.assertEqual(len(self.api.sent), sent)   # Sonarr may simply not list episode 3 yet
+        self.step(8 * self.DAY)
+        self.assertIn('All 2 episodes', self.api.texts()[-1])
+
+    def test_season_with_a_missing_episode_is_never_called_complete(self):
+        self.start_season([self.air(1, -.1, True), self.air(2, 7), self.air(3, 14, finale='season')])
+        sent = len(self.api.sent)
+        self.api.episodes[2]['hasFile'] = True
+        self.api.episodes[1]['monitored'] = False
+        self.on_plex()
+        self.step(20 * self.DAY)
+        self.assertIn('1', self.engine.state['seasons'])
+        self.step(ls.SEASON_OVER_SECONDS)
+        self.assertEqual((self.engine.state['seasons'], len(self.api.sent)), ({}, sent))
+
+    def test_removed_request_stops_following_its_season(self):
+        self.start_season([self.air(1, -.1, True), self.air(2, 7)])
+        self.api.requests.clear()
+        self.assertTrue(self.step(ls.SEASON_POLL_SECONDS))
+        self.assertEqual(self.engine.state['seasons'], {})
+
+    def test_upgrade_picks_up_seasons_still_airing(self):
+        for has_more in (True, False):
+            self.api.sent.clear()
+            self.api.episodes, self.api.on_plex = [self.air(1, -.1, True)] + [self.air(2, 7, finale='season')] * has_more, True
+            self.on_plex()
+            self.api.add(1, kind='tv', seasons=[{'seasonNumber': 1}])
+            self.engine.state.pop('seasons')
+            self.engine.state.update(closed=[1], cards={})
+            self.engine.save()
+            self.engine = self.make()
+            self.step()
+            self.assertEqual((list(self.engine.state['seasons']), self.api.sent), (['1'] if has_more else [], []))
+        self.engine.state['seasons'] = {'1': {'since': self.now}}
+        self.api.episodes = [self.air(1, -.1, True), self.air(2, -.05, True, 'season')]
+        self.on_plex()
+        self.step()
+        self.assertIn('All 2 episodes', self.api.texts()[-1])   # with no card to reply to
+        self.assertNotIn('reply_parameters', self.api.sent[-1][1])
+
+    def test_complete_message_is_retried_after_a_failure(self):
+        self.start_season([self.air(1, -.1, True), self.air(2, 7, finale='season')])
+        self.api.episodes[1]['hasFile'] = True
+        self.on_plex()
+        self.api.fail = ls.ApiError('telegram', 502)
+        self.assertFalse(self.step(8 * self.DAY))
+        self.step(ls.SEASON_POLL_SECONDS)
+        self.assertEqual(sum('is complete' in t for t in self.api.texts()), 1)
+
+    def test_title_requested_before_release_does_not_count_the_wait(self):
+        self.api.movie['isAvailable'] = False
+        self.api.add(1)
+        self.step()
+        self.api.movie.update(isAvailable=True, hasFile=True)
+        self.api.on_plex = True
+        self.step(60 * self.DAY)
+        card = next(t for t in reversed(self.api.texts()) if '🎉' in t)
+        self.assertIn('🎉 Enjoy!', card)
+        self.assertNotIn('That took', card)
 
     def test_season_pack_is_counted_once(self):
         pack = [self.record(id=i) for i in range(8)]
@@ -421,9 +547,10 @@ class EngineCase(unittest.TestCase):
         stages = (ls.WAITING | ls.ACTIVE | ls.CLOSED) - prose
         for kind in ('movie', 'tv'):
             for server in ('Plex', 'Jellyfin'):
-                for stage in stages:
+                for stage in stages - ({'airing'} if kind == 'movie' else set()):
                     facts = {'title': 'Elf', 'kind': kind, 'requested_by': 'avakil', 'server': server, 'speed_kb': 115000, 'have': 12,
                              'total': 24, 'seasons': [1, 2, 3, 4, 5, 6] if kind == 'tv' else None, 'upcoming': True, 'downloads': [job],
+                             'next_episode': (6, 12, self.now), 'finale': (6, 24, self.now),
                              'release_note': 'Home release Dec 29', 'library_seconds': 9999, 'requested_at': self.now, 'started_at': self.now}
                     history = []
                     ls.update_history(history, 'downloading', facts, self.now)

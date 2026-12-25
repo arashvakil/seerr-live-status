@@ -37,11 +37,16 @@ GRAB_LOOKUP_SECONDS = 1800      # before Radarr/Sonarr list a new download
 SLOW_LIBRARY_SECONDS = 900
 REPOST_SECONDS = 6 * 3600       # an old card is far up the channel: post a new one
 GIVE_UP_SECONDS = 3600          # a finished card stops waiting for a channel that is down
+SEASON_POLL_SECONDS = 600       # a season on the air, waiting for its last episode
+SEASONS_PER_CYCLE = 2
+UNLISTED_SECONDS = 8 * 86400    # without a marked finale, a weekly show may still list another episode
+SEASON_OVER_SECONDS = 90 * 86400   # nothing aired for this long: stop expecting more
 
 WAITING = {'searching', 'no_release', 'unreleased', 'held'}
 HOME_RELEASES = (4, 5, 6)       # TMDB release types: digital, physical, TV
 ACTIVE = {'queued', 'paused', 'stalled', 'downloading', 'unpacking', 'importing', 'library', 'retrying'}
-CLOSED = {'ready', 'declined', 'removed'}
+CLOSED = {'ready', 'airing', 'declined', 'removed'}   # 'airing' is ready so far, with episodes to come
+FINALES = ('season', 'series')  # Sonarr also marks midseason finales
 
 POSTER = 'https://image.tmdb.org/t/p/w500'
 DISCORD_AGENT = 'DiscordBot (https://github.com/arashvakil/seerr-live-status, 1)'
@@ -141,7 +146,9 @@ def classify(facts):
         if phase in phases and not (phase in ('blocked', 'retrying') and total and have >= total):
             return phase
     if total and have >= total:
-        return 'ready' if facts.get('in_library') or facts.get('seerr_available') else 'library'
+        if not (facts.get('in_library') or facts.get('seerr_available')):
+            return 'library'
+        return 'airing' if facts.get('upcoming') else 'ready'
     if facts.get('seerr_available') and not total:
         return 'ready'
     if not facts.get('released', True):
@@ -219,7 +226,7 @@ def update_history(history, stage, facts, now):
         if f'downloaded{attempt}' in done:   # more episodes started
             history.remove(done.pop(f'downloaded{attempt}'))
         facts['download_started'] = True
-    elif stage in ('unpacking', 'importing', 'library', 'ready') and f'found{attempt}' in done and f'downloaded{attempt}' not in done:
+    elif stage in ('unpacking', 'importing', 'library', 'ready', 'airing') and f'found{attempt}' in done and f'downloaded{attempt}' not in done:
         started = facts.get('started_at')
         note(f'downloaded{attempt}', f'Downloaded in {duration(now - started)}' if started else 'Downloaded')
     elif stage == 'retrying' and f'found{attempt}' in done:
@@ -228,6 +235,21 @@ def update_history(history, stage, facts, now):
         note('not_sent', 'Could not be sent')
     if stage == 'ready':
         note('ready', f"Ready on {facts.get('server', 'Plex')}")
+    elif stage == 'airing':
+        note('ready', f"{episodes_so_far(facts)} on {facts.get('server', 'Plex')}")
+
+
+def episodes_so_far(facts):
+    count = facts['have']
+    if facts.get('from_first'):
+        return f'First {count} episodes' if count > 1 else 'First episode'
+    return f"{count} episode{'s' if count != 1 else ''}"
+
+
+def season_text(seasons):
+    run = len(seasons) > 2 and seasons == list(range(seasons[0], seasons[-1] + 1))
+    numbers = f'{seasons[0]}-{seasons[-1]}' if run else ', '.join(map(str, seasons))
+    return ('Season ' if len(seasons) == 1 else 'Seasons ') + numbers
 
 
 def render(stage, facts):
@@ -239,10 +261,7 @@ def render(stage, facts):
     lines = [title]
     context = []
     if facts.get('seasons'):
-        seasons = facts['seasons']
-        run = len(seasons) > 2 and seasons == list(range(seasons[0], seasons[-1] + 1))
-        numbers = f'{seasons[0]}-{seasons[-1]}' if run else ', '.join(map(str, seasons))
-        context.append(('Season ' if len(seasons) == 1 else 'Seasons ') + numbers)
+        context.append(season_text(facts['seasons']))
     if facts.get('is4k'):
         context.append('4K')
     if context:
@@ -269,8 +288,19 @@ def render(stage, facts):
         speed = f" at {facts['speed_kb'] / 1024:.0f} MB/s" if facts.get('speed_kb', 0) >= 1024 else ''
         amount = f'{done / 1024:.1f} of {total / 1024:.1f} GB' if total >= 1024 else f'{done:.0f} of {total:.0f} MB'
         lines.append(f'💾 {amount}{speed}')
+    elif stage == 'airing':   # nobody scrolls back to this card, so it says only what stays true
+        following, finale = facts.get('next_episode'), facts.get('finale')
+        if following and following != finale:
+            season, number, airs = following
+            name = f'Episode {number}' if len(facts['seasons']) == 1 else f'Season {season} episode {number}'
+            lines.append(f'📅 {name} airs {when(airs, True)}')
+        if finale:
+            lines.append(f'🏁 Finale airs {when(finale[2], True)} (episode {finale[1]})')
+        lines.append("🔔 I'll post when it's complete")
     elif stage == 'ready':
-        if len(history) > 1:
+        if facts.get('waited'):   # most of that time was before its release
+            lines.append('🎉 Enjoy!')
+        elif len(history) > 1:
             lines.append(f"🎉 Enjoy! That took {duration(history[-1][1] - history[0][1])}.")
         else:
             lines.append(f'🎉 Ready on {server}. Enjoy!')
@@ -294,11 +324,9 @@ def render(stage, facts):
             'declined': '🚫 This request was declined',
             'removed': '🗑️ This request was removed',
         }[stage])
-    if facts.get('kind') == 'tv' and facts.get('total') and stage not in ('declined', 'removed'):
+    if facts.get('kind') == 'tv' and facts.get('total') and stage not in ('airing', 'declined', 'removed'):
         plural = 's' if facts['total'] != 1 else ''
         lines.append(f"🎞️ {facts['have']} of {facts['total']} aired episode{plural} ready" if stage != 'ready' else f"🎞️ {facts['total']} episode{plural} to watch")
-        if stage == 'ready' and facts.get('upcoming'):
-            lines.append('🔔 More to come as they air')
     if stage not in CLOSED:
         lines += ['', '🔄 <i>This message updates live</i>']
     return '\n'.join(lines)
@@ -306,6 +334,19 @@ def render(stage, facts):
 
 def announcement(stage, facts):
     title = html.escape(facts['title'], quote=False)
+    if stage == 'airing':
+        seasons, server = facts['seasons'], facts.get('server', 'Plex')
+        name = f'<b>{title}</b>' + ('' if seasons == [1] else f' {season_text(seasons)}')
+        so_far = episodes_so_far(facts)
+        so_far = f"{so_far} {'is' if facts['have'] == 1 else 'are'} on {server}, with more to come"
+        if facts.get('from_first'):
+            so_far = f'The {so_far[0].lower()}{so_far[1:]}'
+        return f'🍿 {name} has started! {so_far}' if facts.get('just_started') else f'🍿 {name} is still airing. {so_far}'
+    if stage == 'complete':
+        count = facts['have']
+        verb = 'is' if len(facts['seasons']) == 1 else 'are'
+        return (f"🎉 <b>{title}</b> {season_text(facts['seasons'])} {verb} complete! "
+                f"{f'All {count} episodes are' if count > 1 else 'The episode is'} on {facts.get('server', 'Plex')}")
     return {'ready': f'🍿 <b>{title}</b> is ready on {facts.get("server", "Plex")}',
             'blocked': f'⚠️ <b>{title}</b> is downloaded, but someone needs to add it to the library by hand',
             'not_sent': f'⚠️ <b>{title}</b> could not be sent to the downloader. Someone needs to retry it in Seerr'}.get(stage)
@@ -320,7 +361,7 @@ def discord_text(text):
 
 
 def discord_color(stage):
-    if stage == 'ready':
+    if stage in ('ready', 'airing'):
         return 0x2ECC71
     if stage in ('blocked', 'not_sent', 'declined', 'removed'):
         return 0xE74C3C
@@ -549,8 +590,8 @@ class Telegram(Channel):
                 post['gone'] = True   # someone deleted the card: leave it deleted
 
     def announce(self, post, text):
-        self.call(self.api.send, 'sendMessage', **self.target(), text=text,
-                  reply_parameters={'message_id': post['message'], 'allow_sending_without_reply': True})
+        reply = {'reply_parameters': {'message_id': post['message'], 'allow_sending_without_reply': True}} if post.get('message') else {}
+        self.call(self.api.send, 'sendMessage', **self.target(), text=text, **reply)
 
     def delete(self, post):
         self.call(self.api.send, 'deleteMessage', chat_id=post['chat'], message_id=post['message'])
@@ -609,7 +650,7 @@ class Discord(Channel):
     def announce(self, post, text):
         """Webhooks cannot reply, so this links to the card instead."""
         text = discord_text(text)
-        if not post.get('gone'):
+        if post.get('message') and not post.get('gone'):
             try:
                 if not self.guild or self.guild[0] != self.api.discord['id']:
                     self.guild = (self.api.discord['id'], self.request('GET')['guild_id'])
@@ -651,8 +692,11 @@ class Engine:
     # -- finding requests
 
     def discover(self):
-        first_run = self.state['first_id'] is None
-        requests = self.api.seerr(f"request?take={1000 if first_run else 40}&sort=added")['results']
+        first_run, upgraded = self.state['first_id'] is None, 'seasons' not in self.state
+        requests = self.api.seerr(f"request?take={1000 if first_run or upgraded else 40}&sort=added")['results']
+        if upgraded:   # older versions stopped at a season's first episodes, so look again at those once
+            self.state['seasons'] = {str(r['id']): {'since': self.clock(), 'unsure': True} for r in requests
+                                     if r['id'] in self.state['closed'] and r['type'] == 'tv' and r['status'] == 2}
         if first_run:
             self.state['first_id'] = max((r['id'] for r in requests), default=0)
         for request in requests:
@@ -792,21 +836,39 @@ class Engine:
         episodes = [e for e in self.api.arr_get('tv', card['server'], 'episode', seriesId=show['id']) if e['seasonNumber'] in seasons]
         ids = {e['id'] for e in episodes}
         aired = [e for e in episodes if e.get('hasFile') or (e.get('monitored') and (parse_time(e.get('airDateUtc')) or now + 1) <= now)]
-        future = [t for t in (parse_time(e.get('airDateUtc')) for e in episodes) if t and t > now]
+        dated = sorted((t, e['seasonNumber'], e['episodeNumber'], e.get('finaleType') or '', bool(e.get('hasFile')))
+                       for e in episodes if (t := parse_time(e.get('airDateUtc'))))
+        future = [d for d in dated if d[0] > now and not d[4]]   # an episode can arrive before its official air time
+        last_date = dated[-1][0] if dated else 0
+        undated = any(e.get('monitored') and not e.get('hasFile') and not parse_time(e.get('airDateUtc')) for e in episodes)
+        upcoming = bool(future) or undated and now - last_date < SEASON_OVER_SECONDS
         records = [r for r in snap['queues']['tv', card['server']] if r.get('episodeId') in ids]
         missing = {e['id'] for e in episodes if not e.get('hasFile')}
         grabs = [g for g in self.recent_grabs(card, records, 'tv', 'history/series', seriesId=show['id']) if g.get('episodeId') in missing]
         ready = {(e['seasonNumber'], e['episodeNumber']) for e in aired if e.get('hasFile')}
-        facts.update(total=len(aired), have=len(ready), upcoming=bool(future),
+        facts.update(total=len(aired), have=len(ready), upcoming=upcoming,
                      downloads=self.downloads('tv', records, grabs, snap))
         if not aired and future:
-            day = datetime.fromtimestamp(min(future), timezone.utc)
-            facts.update(released=False, release_note=f'First episode {day:%b} {day.day}')
+            facts.update(released=False, release_note=f'First episode {when(future[0][0], True)}')
+        if future:
+            airs, season, number, *_ = future[0]
+            facts['next_episode'] = (season, number, airs)
+            finales = [(season, number, airs) for airs, season, number, finale, _ in future if finale in FINALES]
+            if finales:
+                facts['finale'] = max(finales)
+        if len(seasons) == 1 and dated:
+            facts['from_first'] = sorted(n for _, n in ready) == list(range(1, len(ready) + 1))
+            facts['just_started'] = facts['from_first'] and (facts['requested_at'] or now) < dated[0][0] or now - dated[0][0] < UNLISTED_SECONDS
+        facts['over'] = not upcoming and now - last_date > SEASON_OVER_SECONDS
+        # Sonarr may list a new season's episodes a few at a time, so having all it lists is not proof.
+        last = max(episodes, key=lambda e: (e['seasonNumber'], e['episodeNumber']), default={})
+        facts['complete'] = bool(episodes) and all(e.get('hasFile') for e in episodes) and (
+            last.get('finaleType') in FINALES or now - last_date > UNLISTED_SECONDS)
         if aired and len(ready) == len(aired) and not facts['seerr_available']:
             if self.api.plex_token:
                 facts['in_library'] = self.show_on_plex(card, tvdb, request['media']['tmdbId'], ready)
             else:
-                facts['in_library'] = self.seasons_available(request, seasons, bool(future))
+                facts['in_library'] = self.seasons_available(request, seasons, upcoming)
 
     def seasons_available(self, request, seasons, still_airing):
         """Seerr calls a season with unaired episodes partly available (4), never available (5)."""
@@ -874,7 +936,9 @@ class Engine:
                 card.setdefault('started_at', now)
             elif stage in ('retrying', 'ready'):
                 card.pop('started_at', None)
-        facts['history'] = history
+        if stage == 'unreleased':
+            card['waited'] = True
+        facts.update(history=history, waited=card.get('waited'))
         text = render(stage, facts)
         if card.get('quiet'):
             card.setdefault('first_stage', stage)
@@ -932,8 +996,8 @@ class Engine:
             elif not post.get('gone'):
                 channel.edit(post, text, stage, poster)
             post.update(text=text, edited=now, shown=stage)
-            if stage == 'ready' and fresh:
-                post['announced'] = 'ready'   # the new card already said so
+            if stage in ('ready', 'airing') and fresh:
+                post['announced'] = stage   # the new card already said so
             self.save()
         if changed and stage in ACTIVE:
             post.pop('announced', None)
@@ -947,10 +1011,60 @@ class Engine:
         return True
 
     def close(self, key, stage):
-        del self.state['cards'][key]
+        card = self.state['cards'].pop(key)
+        if stage == 'airing':
+            self.state['seasons'][key] = card
         if stage != 'declined':       # a declined request can still be approved later
             self.state['closed'].append(int(key))
         self.save()
+
+    # -- seasons on the air
+
+    def follow_seasons(self, snap):
+        """The card is far up the chat by the finale, so a new message says the season is complete."""
+        now, clean, seasons = self.clock(), True, self.state['seasons']
+        due = sorted((k for k, c in seasons.items() if now - c.get('checked', 0) >= SEASON_POLL_SECONDS), key=lambda k: seasons[k].get('checked', 0))
+        for key in due[:SEASONS_PER_CYCLE]:
+            card = seasons[key]
+            card['checked'] = now
+            try:
+                if self.season_done(card, self.api.seerr(f'request/{key}'), snap):
+                    del seasons[key]
+            except ApiError as error:
+                if error.code == 404 and str(error).startswith('seerr'):   # the request was removed
+                    del seasons[key]
+                    continue
+                clean = clean and error.code in ONE_TITLE
+                self.log(f'request {key}: {error}')
+        return clean
+
+    def season_done(self, card, request, snap):
+        """True once there is nothing left to say about this season."""
+        facts = self.facts(card, request, snap)
+        if request['status'] in (3, 4) or facts.get('over') and not facts['complete']:
+            return True
+        if card.get('unsure') and not facts.get('upcoming'):
+            return True   # it finished before this version was installed
+        card.pop('unsure', None)
+        if not facts.get('complete') or not (facts.get('in_library') or facts['seerr_available']):
+            return False
+        card.setdefault('completed', self.clock())
+        told, active, failed = card.setdefault('told', []), self.channels(), None
+        for name, channel in active.items():
+            post = card.get('posts', {}).get(name) or {}
+            if name in told or channel.allowance() <= 0:
+                continue
+            try:
+                channel.announce(post if post.get('message') and channel.can_edit(post) else {}, announcement('complete', facts))
+                told.append(name)
+                self.save()
+            except ApiError as error:   # one broken channel must not stop the other
+                failed = error
+        if set(active) <= set(told) or told and self.clock() - card['completed'] > GIVE_UP_SECONDS:
+            return True
+        if failed:
+            raise failed
+        return False
 
     # -- one pass
 
@@ -1005,6 +1119,7 @@ class Engine:
                 # One odd title must not mark the whole service down; lost access must.
                 clean = clean and error.code in ONE_TITLE
                 self.log(f'request {key}: {error}')
+        clean = self.follow_seasons(snap) and clean
         self.save()
         return clean
 

@@ -142,6 +142,25 @@ class EngineCase(unittest.TestCase):
         self.assertNotIn('reply_markup', self.api.sent[-1][1])   # links open Telegram's own browser
         self.assertEqual(self.engine.state['cards'], {})
 
+    def test_only_news_makes_a_sound(self):
+        silent = lambda: [b.get('disable_notification', False) for m, b in self.api.sent if m.startswith('send')]
+        self.api.add(1)
+        self.step()
+        self.assertEqual(silent(), [True])
+        self.api.movie['hasFile'] = self.api.on_plex = True
+        self.step()
+        self.assertEqual(silent(), [True, False])   # the ready message
+        self.api.add(2)
+        self.step()
+        self.assertIn('Ready on Plex', self.api.texts()[-1])
+        self.assertEqual(silent(), [True, False, False])   # a card that starts out ready gets no separate message
+
+    def test_card_without_a_poster_is_silent_too(self):
+        self.api.add(1)
+        self.api.fail = ls.ApiError('telegram', 400, 'Bad Request: wrong file identifier')
+        self.step()
+        self.assertEqual([(m, b['disable_notification']) for m, b in self.api.sent], [('sendMessage', True)])
+
     def test_requests_open_at_install_stay_quiet_until_they_move(self):
         self.api.add(1), self.api.add(2, status=5)
         (Path(self.dir.name) / 'state.json').unlink()
@@ -726,6 +745,16 @@ class DiscordCase(EngineCase):
         self.assertEqual(self.hub.messages['2']['allowed_mentions'], {'parse': []})
         self.assertEqual({c[2].get('thread_id') for c in self.hub.calls if c[0] != 'GET'}, {'99'})
         self.assertEqual((self.engine.state['cards'], self.api.sent), ({}, []))
+
+    def test_only_news_makes_a_sound_on_discord(self):
+        self.api.add(1)
+        self.step()
+        self.api.movie['hasFile'] = self.api.on_plex = True
+        self.step()
+        self.api.add(2)
+        self.step()
+        flags = [body.get('flags') for method, _, _, body in self.hub.calls if method == 'POST']
+        self.assertEqual(flags, [ls.SILENT, None, None])
 
     def test_discord_failure_does_not_stop_telegram(self):
         self.api.add(1)

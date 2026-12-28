@@ -42,7 +42,7 @@ SEASONS_PER_CYCLE = 2
 UNLISTED_SECONDS = 8 * 86400    # without a marked finale, a weekly show may still list another episode
 SEASON_OVER_SECONDS = 90 * 86400   # nothing aired for this long: stop expecting more
 
-WAITING = {'searching', 'no_release', 'unreleased', 'held'}
+WAITING = {'searching', 'no_release', 'unreleased', 'held', 'delayed'}
 HOME_RELEASES = (4, 5, 6)       # TMDB release types: digital, physical, TV
 ACTIVE = {'queued', 'paused', 'stalled', 'downloading', 'unpacking', 'importing', 'library', 'retrying'}
 CLOSED = {'ready', 'airing', 'declined', 'removed'}   # 'airing' is ready so far, with episodes to come
@@ -128,6 +128,8 @@ def download_state(record, slot, history, problem_seconds=0):
         out['phase'] = 'downloading'
     elif record.get('status') == 'warning':
         out['phase'] = 'stalled'
+    elif record.get('status') == 'delay':   # found, but a delay profile holds it back for a better one
+        out.update(phase='delayed', starts=parse_time(record.get('estimatedCompletionTime')))
     return out
 
 
@@ -141,9 +143,9 @@ def classify(facts):
         return 'declined'
     if status == 4:
         return 'not_sent'
-    for phase in ('downloading', 'unpacking', 'importing', 'queued', 'paused', 'stalled', 'blocked', 'retrying'):
-        # A finished file whose duplicate is stuck should not hide that it is ready.
-        if phase in phases and not (phase in ('blocked', 'retrying') and total and have >= total):
+    for phase in ('downloading', 'unpacking', 'importing', 'queued', 'paused', 'stalled', 'blocked', 'delayed', 'retrying'):
+        # A finished file whose duplicate is stuck or delayed should not hide that it is ready.
+        if phase in phases and not (phase in ('blocked', 'delayed', 'retrying') and total and have >= total):
             return phase
     if total and have >= total:
         if not (facts.get('in_library') or facts.get('seerr_available')):
@@ -209,7 +211,8 @@ def update_history(history, stage, facts, now):
     who = facts.get('requested_by')
     note('requested', f'Requested by {who}' if who else 'Requested', facts.get('requested_at') or now)
     attempt = sum(key.startswith('failed') for key in done)
-    downloads = [d for d in facts.get('downloads') or [] if d['phase'] not in ('blocked', 'retrying')]
+    # A delayed release may still be swapped for a better one, so it is not on the timeline yet.
+    downloads = [d for d in facts.get('downloads') or [] if d['phase'] not in ('blocked', 'delayed', 'retrying')]
     if downloads:
         size = sum(d['mb'] for d in downloads)
         key = f'found{attempt}'
@@ -277,7 +280,7 @@ def render(stage, facts):
         lines += [f"{ICONS[key.rstrip('0123456789')]} {when(at, spread)}  {esc(text)}" for key, at, text in history]
         lines.append('')
 
-    live = [d for d in facts.get('downloads') or [] if d['phase'] not in ('blocked', 'retrying')]
+    live = [d for d in facts.get('downloads') or [] if d['phase'] not in ('blocked', 'delayed', 'retrying')]
     if stage == 'downloading':
         percent = progress(live)
         filled = percent // 10
@@ -290,6 +293,14 @@ def render(stage, facts):
         speed = f" at {facts['speed_kb'] / 1024:.0f} MB/s" if facts.get('speed_kb', 0) >= 1024 else ''
         amount = f'{done / 1024:.1f} of {total / 1024:.1f} GB' if total >= 1024 else f'{done:.0f} of {total:.0f} MB'
         lines.append(f'💾 {amount}{speed}')
+    elif stage == 'delayed':
+        delayed = [d for d in facts.get('downloads') or [] if d['phase'] == 'delayed']
+        quality = next((d['quality'] for d in delayed if d['quality']), '')
+        lines.append(f"🔎 Found {'episodes' if facts.get('kind') == 'tv' else 'one'}{f' in {quality}' if quality else ''}")
+        lines.append('🤞 Holding out for a better one')
+        starts = min((d['starts'] for d in delayed if d.get('starts')), default=0)
+        if starts:   # a clock time, because a countdown would edit the card every minute
+            lines.append(f"⏱️ Starts around {when(starts, starts - facts.get('now', starts) > 72000)}")
     elif stage == 'airing':   # nobody scrolls back to this card, so it says only what stays true
         following, finale = facts.get('next_episode'), facts.get('finale')
         if following and following != finale:
@@ -767,7 +778,7 @@ class Engine:
         self.details(card, request)
         now, kind, media = self.clock(), request['type'], request['media']
         suffix = '4k' if request.get('is4k') else ''
-        facts = {'server': self.api.media_server, 'is4k': bool(suffix), 'title': card['title'], 'year': card['year'], 'kind': kind, 'request_status': request['status'],
+        facts = {'now': now, 'server': self.api.media_server, 'is4k': bool(suffix), 'title': card['title'], 'year': card['year'], 'kind': kind, 'request_status': request['status'],
                  'requested_by': (request.get('requestedBy') or {}).get('displayName') if self.show_requester else None, 'speed_kb': snap['speed_kb'],
                  'requested_at': parse_time(request.get('createdAt')), 'waiting_seconds': now - card['since'], 'have': 0, 'total': 0, 'downloads': [],
                  'seerr_available': request['status'] == 5 or (kind == 'movie' and media.get('status' + suffix) == 5)}
@@ -1084,7 +1095,7 @@ class Engine:
         for key, card in self.state['cards'].items():
             stage = card.get('stage')
             slow_library = stage == 'library' and now - card.get('imported', now) > SLOW_LIBRARY_SECONDS
-            idle = stage in WAITING | {'blocked', 'not_sent'} or slow_library or (card.get('quiet') and stage is not None)
+            idle = stage in (WAITING - {'delayed'}) | {'blocked', 'not_sent'} or slow_library or (card.get('quiet') and stage is not None)
             young = now - card['since'] < NO_RELEASE_SECONDS and not card.get('quiet')
             if not idle or young or (card.get('kind'), card.get('server'), card.get('arr_id')) in fresh:
                 due.append(key)

@@ -432,6 +432,51 @@ class EngineCase(unittest.TestCase):
         self.step()
         self.assertIn('download is stuck', self.api.texts()[-1])
 
+    def delayed(self, hours=12, **extra):
+        starts = ls.datetime.fromtimestamp(self.now + hours * 3600, ls.timezone.utc)
+        return self.record(None, status='delay', downloadId=None, sizeleft=8 * GB, estimatedCompletionTime=f'{starts:%Y-%m-%dT%H:%M:%SZ}', **extra)
+
+    def test_delay_profile_says_when_the_download_starts(self):
+        self.api.add(1)
+        self.step()
+        self.api.queue = [self.delayed()]   # 8:00 AM plus 12 hours
+        self.step()
+        card = self.api.texts()[-1]
+        self.assertIn('🔎 Found one in 1080p\n🤞 Holding out for a better one\n⏱️ Starts around 8:00 PM UTC', card)
+        self.assertNotIn('Next in line', card)
+        sent = len(self.api.sent)
+        for _ in range(10):
+            self.step(60)
+        self.assertEqual(len(self.api.sent), sent)   # no edits while nothing changes
+        self.now += 12 * 3600
+        self.api.queue = [self.record(quality={'quality': {'name': 'WEBDL-2160p', 'resolution': 2160}})]
+        self.step()
+        self.assertEqual(self.api.sent[-1][0], 'sendPhoto')   # the old card is far up the chat by now
+        self.assertIn('Found a 4K version', self.api.texts()[-1])
+        self.assertNotIn('1080p', self.api.texts()[-1])
+
+    def test_long_delay_shows_a_date(self):
+        self.api.add(1)
+        self.api.queue = [self.delayed(72)]
+        self.step()
+        self.assertIn('Starts around Jan 18', self.api.texts()[-1])
+
+    def test_delayed_upgrade_does_not_hide_that_a_movie_is_ready(self):
+        self.api.add(1)
+        self.api.movie['hasFile'] = self.api.on_plex = True
+        self.api.queue = [self.delayed()]
+        self.step()
+        self.assertIn('Ready on Plex', self.api.texts()[-1])
+
+    def test_delayed_episode_does_not_count_towards_running_downloads(self):
+        job = {'phase': 'downloading', 'mb': 1000, 'mbleft': 500, 'eta': 600, 'problem': '', 'quality': '1080p'}
+        held = {'phase': 'delayed', 'mb': 9000, 'mbleft': 9000, 'eta': 43200, 'problem': '', 'quality': '1080p', 'starts': None}
+        facts = {'title': 'A Show', 'kind': 'tv', 'request_status': 2, 'have': 0, 'total': 2, 'downloads': [job, held]}
+        self.assertEqual(ls.classify(facts), 'downloading')
+        text = ls.render('downloading', facts)
+        self.assertIn('50%', text)
+        self.assertIn('About 10 min left', text)
+
     def test_4k_request_uses_the_4k_server_and_status(self):
         self.api.servers['movie'][2] = {'name': 'radarr', 'is4k': True, 'default': True}
         self.api.add(1, is4k=True)
@@ -549,7 +594,8 @@ class EngineCase(unittest.TestCase):
             for server in ('Plex', 'Jellyfin'):
                 for stage in stages - ({'airing'} if kind == 'movie' else set()):
                     facts = {'title': 'Elf', 'kind': kind, 'requested_by': 'avakil', 'server': server, 'speed_kb': 115000, 'have': 12,
-                             'total': 24, 'seasons': [1, 2, 3, 4, 5, 6] if kind == 'tv' else None, 'upcoming': True, 'downloads': [job],
+                             'total': 24, 'seasons': [1, 2, 3, 4, 5, 6] if kind == 'tv' else None, 'upcoming': True,
+                             'downloads': [{**job, 'phase': 'delayed', 'starts': self.now} if stage == 'delayed' else job],
                              'next_episode': (6, 12, self.now), 'finale': (6, 24, self.now),
                              'release_note': 'Home release Dec 29', 'library_seconds': 9999, 'requested_at': self.now, 'started_at': self.now}
                     history = []

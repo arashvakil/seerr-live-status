@@ -570,6 +570,17 @@ class EngineCase(unittest.TestCase):
         self.assertIn('removed', self.api.texts()[-1])
         self.assertEqual(self.engine.state['cards'], {})
 
+    def test_title_deleted_in_radarr_is_removed_not_ready(self):
+        self.api.add(1)
+        self.step()
+        real = self.api.arr_get
+        self.api.arr_get = lambda kind, server, path, **query: [] if path == 'movie' else real(kind, server, path, **query)
+        self.api.requests[1].update(status=5, media={**self.api.requests[1]['media'], 'status': 7})
+        self.step()
+        self.assertIn('This request was removed', self.api.texts()[-1])
+        self.assertFalse(any('ready' in text.lower() for text in self.api.texts()))
+        self.assertEqual(self.engine.state['cards'], {})
+
     def test_text_is_escaped_and_errors_hold_no_url(self):
         self.api.add(1)
         self.step()

@@ -151,6 +151,8 @@ def classify(facts):
         return 'airing' if facts.get('upcoming') else 'ready'
     if facts.get('seerr_available') and not total:
         return 'ready'
+    if facts.get('deleted') and not total:
+        return 'removed'
     if not facts.get('released', True):
         return 'held' if facts.get('out_now') else 'unreleased'
     return 'no_release' if facts.get('waiting_seconds', 0) >= NO_RELEASE_SECONDS else 'searching'
@@ -769,6 +771,8 @@ class Engine:
                  'requested_by': (request.get('requestedBy') or {}).get('displayName') if self.show_requester else None, 'speed_kb': snap['speed_kb'],
                  'requested_at': parse_time(request.get('createdAt')), 'waiting_seconds': now - card['since'], 'have': 0, 'total': 0, 'downloads': [],
                  'seerr_available': request['status'] == 5 or (kind == 'movie' and media.get('status' + suffix) == 5)}
+        if request['status'] == 5 and media.get('status' + suffix) == 7:   # Seerr completes a request whose title was deleted
+            facts.update(seerr_available=False, deleted=True)
         if request['status'] in (3, 4):
             return facts
         server = self.server_for(kind, media.get('serviceId' + suffix), bool(suffix))

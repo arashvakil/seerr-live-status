@@ -1,6 +1,6 @@
 # seerr-live-status
 
-**One Telegram or Discord message per [Seerr](https://github.com/seerr-team/seerr) request that updates itself, from "Requested" to "Ready on Plex".**
+**One Telegram or Discord message per [Seerr](https://github.com/seerr-team/seerr) request that updates itself, from "Requested" to "Ready on Plex", Jellyfin or Emby.**
 
 ![Three Telegram chats: a TV season at 58%, a movie that is ready on Plex, and a movie that is not out yet](docs/cards.png)
 
@@ -18,6 +18,8 @@ Seerr's own notifications tell you a request was approved, then nothing until it
 - **A timeline.** When it was requested, found, downloaded and ready.
 - **Plain language.** "Found a 1080p version", not "WEBDL-1080p".
 - **Quiet by design.** New cards arrive silently and edits never notify anyone. You get one short message when a title is ready, or when it needs help. A season that is still airing gets one when it starts and one when it is complete, not one per episode.
+- **Honest about waiting.** It says when a title is not out yet, when nothing has been found, and when Radarr or Sonarr is waiting for higher quality, with about when the download will start.
+- **Problems go to you.** Give it an [admin chat](#admin-chat) and your friends never see a failed import or its error text.
 - **One card per TV request**, with a count such as "4 of 8 aired episodes ready".
 - **Fits a phone.** Everyday lines are kept short enough not to wrap.
 
@@ -40,9 +42,11 @@ This is an independent project, not affiliated with Seerr.
 | ❌ That download failed | Stays on the timeline while another version is found |
 | 📦 Unpacking, 📥 Adding it to Plex, 📺 Waiting for Plex | The last steps |
 | ⚠️ Someone needs to add it by hand | The import is blocked. The reason is shown, and a reply is sent |
-| 🔧 Waiting on the server owner | Shown for any problem that needs you when an [admin chat](#admin-chat) is set up |
+| ⚠️ Someone needs to retry this request in Seerr | It could not be sent to Radarr or Sonarr. A reply is sent |
+| 🔧 Waiting on the server owner | Shown in place of those two when an [admin chat](#admin-chat) is set up |
 | 🍿 Ready on Plex | With how long it took, unless it was requested before its release |
 | 🍿 First 2 episodes on Plex | The season is still airing. With the next air date, and the finale's once Sonarr knows it. A new message says when the season is complete |
+| 🚫 Declined, 🗑️ Removed | The request was declined, or it or its title was deleted |
 
 ## What works
 
@@ -85,6 +89,8 @@ You need Docker, and Telegram or Discord already set up in Seerr (Settings > Not
 
 Requests that were already open when you install it stay quiet until something happens to them.
 
+To update later, run `docker compose pull` and then `docker compose up -d`. The [release notes](https://github.com/arashvakil/seerr-live-status/releases) say what changed.
+
 ## Settings
 
 | Variable | |
@@ -101,6 +107,8 @@ Requests that were already open when you install it stay quiet until something h
 | `SHOW_REQUESTER` | Set to `false` to leave names off the cards |
 
 ## Admin chat
+
+<img src="docs/admin.png" alt="Two Telegram chats: the shared one says it is waiting on the server owner, and the admin's own chat has the reason" width="560">
 
 Some problems can only be fixed by whoever runs the server: a download that has to be added by hand, or a request that could not be sent to Radarr or Sonarr. To keep those out of a shared chat, give them their own place:
 

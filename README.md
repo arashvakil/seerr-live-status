@@ -48,9 +48,9 @@ This is an independent project, not affiliated with Seerr.
 |---|---|
 | Chat | Telegram, and Discord through a webhook. Both tested |
 | Request manager | Seerr. Overseerr and Jellyseerr have a similar API but are untested |
-| Media server | Plex, tested. Jellyfin and Emby use Seerr's own availability check and have only been tested with simulated data |
+| Media server | Plex, tested. Jellyfin, confirmed by a user. Emby has only been tested with simulated data. Both use Seerr's own availability check, so "ready" can come up to about 5 minutes after the import |
 | Usenet | SABnzbd, with live percent, speed and unpacking |
-| Everything else | Any download client in Radarr or Sonarr, torrents included. Progress comes from their queue, which refreshes about once a minute. Tested with simulated data |
+| Everything else | Any download client in Radarr or Sonarr, torrents included. Progress comes from their queue, which refreshes about once a minute. qBittorrent with Radarr is confirmed by a user, the rest tested with simulated data |
 | 4K servers | Separate 4K Radarr and Sonarr servers, tested with simulated data |
 
 If you run one of the simulated setups, an issue saying whether it worked is very welcome.

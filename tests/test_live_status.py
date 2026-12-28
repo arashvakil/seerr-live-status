@@ -461,7 +461,7 @@ class EngineCase(unittest.TestCase):
         self.api.queue = [self.delayed()]   # 8:00 AM plus 12 hours
         self.step()
         card = self.api.texts()[-1]
-        self.assertIn('🔎 Found one in 1080p\n🤞 Holding out for a better one\n⏱️ Starts around 8:00 PM UTC', card)
+        self.assertIn('🔎 Found a 1080p version\n⏳ Waiting for higher quality\n⏱️ Downloads around 8:00 PM UTC', card)
         self.assertNotIn('Next in line', card)
         sent = len(self.api.sent)
         for _ in range(10):
@@ -478,7 +478,7 @@ class EngineCase(unittest.TestCase):
         self.api.add(1)
         self.api.queue = [self.delayed(72)]
         self.step()
-        self.assertIn('Starts around Jan 18', self.api.texts()[-1])
+        self.assertIn('Downloads around Jan 18', self.api.texts()[-1])
 
     def test_delayed_upgrade_does_not_hide_that_a_movie_is_ready(self):
         self.api.add(1)

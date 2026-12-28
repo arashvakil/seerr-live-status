@@ -296,11 +296,14 @@ def render(stage, facts):
     elif stage == 'delayed':
         delayed = [d for d in facts.get('downloads') or [] if d['phase'] == 'delayed']
         quality = next((d['quality'] for d in delayed if d['quality']), '')
-        lines.append(f"🔎 Found {'episodes' if facts.get('kind') == 'tv' else 'one'}{f' in {quality}' if quality else ''}")
-        lines.append('🤞 Holding out for a better one')
+        if facts.get('kind') == 'tv':
+            lines.append(f"🔎 Found episodes{f' in {quality}' if quality else ''}")
+        else:
+            lines.append(f"🔎 Found a {quality + ' ' if quality else ''}version")
+        lines.append('⏳ Waiting for higher quality')
         starts = min((d['starts'] for d in delayed if d.get('starts')), default=0)
         if starts:   # a clock time, because a countdown would edit the card every minute
-            lines.append(f"⏱️ Starts around {when(starts, starts - facts.get('now', starts) > 72000)}")
+            lines.append(f"⏱️ Downloads around {when(starts, starts - facts.get('now', starts) > 72000)}")
     elif stage == 'airing':   # nobody scrolls back to this card, so it says only what stays true
         following, finale = facts.get('next_episode'), facts.get('finale')
         if following and following != finale:

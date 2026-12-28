@@ -357,9 +357,15 @@ def problem_text(facts):
     return next((d['problem'] for d in facts.get('downloads') or [] if d['problem']), '')
 
 
-def admin_message(stage, facts):
-    problem = html.escape(problem_text(facts)[:500], quote=False)
-    return announcement(stage, facts) + (f'\n\n{problem}' if problem else '')
+def admin_messages(stage, facts):
+    """What an admin has to fix, as {id: message}. Each stuck download counts, even while others are moving."""
+    if stage == 'not_sent':
+        return {'not_sent': announcement('not_sent', facts)}
+    if facts.get('total') and facts.get('have', 0) >= facts['total']:
+        return {}   # only a duplicate is stuck
+    clean = lambda text: html.escape(str(text or '')[:400], quote=False)
+    return {d['id']: '\n'.join(line for line in (announcement('blocked', facts) + '\n', clean(d.get('release')), clean(d['problem'])) if line)
+            for d in facts.get('downloads') or [] if d['phase'] == 'blocked'}
 
 
 def announcement(stage, facts):
@@ -493,11 +499,13 @@ class Services:
                 problems.append(str(error))
         if not telegram and not discord:
             raise SettingsError('; '.join(problems) or 'neither Telegram nor Discord is set up: add one in Seerr or the environment')
-        self.admin_telegram, self.admin_discord = self.admin_settings(telegram, problems)
+        self.admin_telegram, self.admin_discord = self.admin_settings(telegram)
         self.telegram, self.discord, self.problems = telegram, discord, problems
 
-    def admin_settings(self, telegram, problems):
-        """Where problems go when the shared chat should not see them. Uses the same Telegram bot."""
+    def admin_settings(self, telegram):
+        """Where problems go when the shared chat should not see them. Uses the same Telegram bot.
+
+        A mistake here stops the bot: carrying on would show those problems to everyone."""
         admin_telegram = admin_discord = None
         chat, thread = self.env.get('ADMIN_TELEGRAM_CHAT_ID'), self.env.get('ADMIN_TELEGRAM_THREAD_ID')
         if chat or thread:   # a thread alone means a topic in the shared chat
@@ -505,16 +513,15 @@ class Services:
             token = (telegram or {}).get('token') or self.env.get('TELEGRAM_BOT_TOKEN') or (
                 self.seerr('settings/notifications/telegram').get('options') or {}).get('botAPI')
             if not token or not chat:
-                problems.append('the admin Telegram chat needs a bot token and ADMIN_TELEGRAM_CHAT_ID')
-            elif thread and not thread.isdigit():
-                problems.append('ADMIN_TELEGRAM_THREAD_ID should be a number')
-            else:
-                admin_telegram = {'token': token, 'chat': str(chat), 'thread': int(thread) if thread else None}
+                raise SettingsError('the admin Telegram chat needs a bot token and ADMIN_TELEGRAM_CHAT_ID')
+            if thread and not thread.isdigit():
+                raise SettingsError('ADMIN_TELEGRAM_THREAD_ID should be a number')
+            admin_telegram = {'token': token, 'chat': str(chat), 'thread': int(thread) if thread else None}
         if self.env.get('ADMIN_DISCORD_WEBHOOK_URL'):
             try:
                 admin_discord = self.webhook(self.env['ADMIN_DISCORD_WEBHOOK_URL'], self.env.get('ADMIN_DISCORD_THREAD_ID'))
             except SettingsError as error:
-                problems.append(f'ADMIN_DISCORD_WEBHOOK_URL: {error}')
+                raise SettingsError(f'ADMIN_DISCORD_WEBHOOK_URL: {error}') from None
         return admin_telegram, admin_discord
 
     def telegram_settings(self):
@@ -595,6 +602,9 @@ class Channel:
     @property
     def settings(self):
         return getattr(self.api, self.setting)
+
+    def address(self):
+        return f"{self.settings.get('chat') or self.settings.get('id')}/{self.settings['thread'] or ''}"
 
     def allowance(self):
         now = self.clock()
@@ -811,7 +821,7 @@ class Engine:
             since = self.state.get('problems', {}).get(key, now)
             if key in found:   # a season pack is one download listed once per episode
                 continue
-            found[key] = download_state(record, snap['slots'].get(key), snap['history'].get(key), now - since)
+            found[key] = {**download_state(record, snap['slots'].get(key), snap['history'].get(key), now - since), 'id': key, 'release': record.get('title')}
         for grab in grabs:
             key = grab.get('downloadId')
             slot, past = snap['slots'].get(key), snap['history'].get(key)
@@ -1047,20 +1057,25 @@ class Engine:
 
     def tell_admins(self, card, stage, facts):
         """Send each problem once to each admin chat. Returns the errors; those chats are tried again."""
-        if stage not in NEEDS_ADMIN:
-            card.pop('admins_told', None)   # if it fails again, that is news
-            return []
-        errors, message = [], admin_message(stage, facts)
+        errors, messages = [], admin_messages(stage, facts)
         for name, channel in self.admins().items():
-            told = card.setdefault('admins_told', {}).setdefault(name, [])
-            if message in told or channel.allowance() <= 0:   # another episode can be stuck for another reason
-                continue
-            try:
-                channel.announce({}, message)
-                told.append(message)
-                self.save()
-            except ApiError as error:   # one broken chat must not stop the other
-                errors.append(error)
+            # Kept by chat, so a new admin chat hears what is still open. A stuck download is never
+            # forgotten: a Radarr restart can make it look fine for a while.
+            told = card.setdefault('admins_told', {}).setdefault(f'{name} {channel.address()}', [])
+            if stage != 'not_sent' and 'not_sent' in told:
+                told.remove('not_sent')   # it was retried, so failing again is news
+            for key, message in messages.items():
+                if key in told or channel.allowance() <= 0:
+                    continue
+                try:
+                    channel.announce({}, message)
+                    told.append(key)
+                    self.save()
+                except ApiError as error:   # one broken chat must not stop the other
+                    if error.code == 400:   # not about one title: every problem would be lost
+                        error = SettingsError(f'{name} refused a message to the admin chat: check its ADMIN settings')
+                    errors.append(error)
+                    break
         return errors
 
     def deliver(self, channel, post, card, stage, facts, text):

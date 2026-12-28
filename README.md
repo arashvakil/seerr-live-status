@@ -107,7 +107,7 @@ Some problems can only be fixed by whoever runs the server: a download that has 
 - **Telegram:** set `ADMIN_TELEGRAM_CHAT_ID`. For a private chat, send your bot a message first, because Telegram does not let a bot write to you before that. To use a topic in the shared group instead, set only `ADMIN_TELEGRAM_THREAD_ID`.
 - **Discord:** set `ADMIN_DISCORD_WEBHOOK_URL` to a webhook in a private channel.
 
-The admin chat then gets the message with the details, and the shared card only says "Waiting on the server owner". Everything else stays the same. The `--demo` command also posts a test message to the admin chat.
+The admin chat then gets the message with the details, and the shared card only says "Waiting on the server owner". Everything else stays the same. If one of these settings is wrong, the bot stops and the log says why, so that a typo cannot send those problems to everyone. The `--demo` command also posts a test message to the admin chat.
 
 ## Good to know
 

@@ -1155,6 +1155,9 @@ class Engine:
         if card.get('unsure') and not facts.get('upcoming'):
             return True   # it finished before this version was installed
         card.pop('unsure', None)
+        errors = self.tell_admins(card, classify(facts), facts)   # its card is closed, but a later episode can still get stuck
+        if errors:
+            raise errors[0]
         if not facts.get('complete') or not (facts.get('in_library') or facts['seerr_available']):
             return False
         card.setdefault('completed', self.clock())

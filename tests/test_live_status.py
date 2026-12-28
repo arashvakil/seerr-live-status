@@ -317,6 +317,17 @@ class EngineCase(unittest.TestCase):
                 self.step(60)
         self.assertEqual(len(self.to_admin()), 1)
 
+    def test_admin_hears_about_a_later_episode_after_the_card_closed(self):
+        self.api.admin_telegram = self.ADMIN
+        self.start_season([self.air(1, -1, True), self.air(2, 1), self.air(3, 8, finale='season')])
+        self.assertEqual(self.engine.state['cards'], {})
+        self.now += 2 * self.DAY
+        self.api.queue, group = [self.stuck(2)], len(self.to_group())
+        for _ in range(5):
+            self.step(ls.SEASON_POLL_SECONDS)
+        self.assertEqual([t.splitlines()[2] for t in self.to_admin()], ['A.Show.S01E02'])
+        self.assertEqual(len(self.to_group()), group)
+
     def test_a_new_admin_chat_hears_what_is_still_open(self):
         self.admin_season(self.stuck(1))
         self.api.admin_telegram = {**self.ADMIN, 'chat': '901'}

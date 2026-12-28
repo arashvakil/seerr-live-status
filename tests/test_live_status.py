@@ -361,7 +361,7 @@ class EngineCase(unittest.TestCase):
         self.assertEqual(load(ADMIN_TELEGRAM_CHAT_ID='5', CHANNELS='discord'), (('t', '5', None), None, 0))
         self.assertEqual(load(ADMIN_DISCORD_WEBHOOK_URL=hook + '?thread_id=8', DISCORD_THREAD_ID='6'), (None, ('42', '8'), 0))
         for env in ({'ADMIN_TELEGRAM_THREAD_ID': '3', 'CHANNELS': 'discord'}, {'ADMIN_TELEGRAM_CHAT_ID': '5', 'ADMIN_TELEGRAM_THREAD_ID': 'x'},
-                    {'ADMIN_DISCORD_WEBHOOK_URL': 'https://discord.com/nope'}):
+                    {'ADMIN_DISCORD_WEBHOOK_URL': 'https://discord.com/nope'}, {'ADMIN_DISCORD_THREAD_ID': '7'}):
             with self.assertRaisesRegex(ls.SettingsError, 'ADMIN_'):   # never fall back to the shared chat
                 load(**env)
 

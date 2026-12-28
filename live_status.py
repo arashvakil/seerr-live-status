@@ -522,6 +522,8 @@ class Services:
                 admin_discord = self.webhook(self.env['ADMIN_DISCORD_WEBHOOK_URL'], self.env.get('ADMIN_DISCORD_THREAD_ID'))
             except SettingsError as error:
                 raise SettingsError(f'ADMIN_DISCORD_WEBHOOK_URL: {error}') from None
+        elif self.env.get('ADMIN_DISCORD_THREAD_ID'):
+            raise SettingsError('ADMIN_DISCORD_THREAD_ID also needs ADMIN_DISCORD_WEBHOOK_URL')
         return admin_telegram, admin_discord
 
     def telegram_settings(self):

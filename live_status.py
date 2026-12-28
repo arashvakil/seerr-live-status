@@ -576,17 +576,17 @@ class Telegram(Channel):
     def can_edit(self, post):
         return True
 
-    def post(self, post, text, stage, poster):
-        message = None
+    def post(self, post, text, stage, poster, silent=False):
+        message, quiet = None, {'disable_notification': True} if silent else {}
         if poster:
             try:
-                message = self.call(self.api.send, 'sendPhoto', **self.target(), caption=text, photo=POSTER + poster)
+                message = self.call(self.api.send, 'sendPhoto', **self.target(), **quiet, caption=text, photo=POSTER + poster)
             except ApiError as error:
                 if error.code != 400:
                     raise
         photo = message is not None
         if not message:
-            message = self.call(self.api.send, 'sendMessage', **self.target(), text=text)
+            message = self.call(self.api.send, 'sendMessage', **self.target(), **quiet, text=text)
         post.update(message=message['message_id'], chat=self.api.telegram['chat'], photo=photo, posted=self.clock())
 
     def edit(self, post, text, stage, poster):
@@ -1006,7 +1006,8 @@ class Engine:
                 channel.edit(post, f"{text.splitlines()[0]}\n\nIt's downloading now!\nSee the newer message below", stage, poster)
             fresh = not post.get('message') or stale
             if fresh:
-                channel.post(post, text, stage, poster)
+                # Only news makes a sound: a card that is already ready is the news, any other gets a message later.
+                channel.post(post, text, stage, poster, silent=stage not in ('ready', 'airing'))
                 post.pop('gone', None)
             elif not post.get('gone'):
                 channel.edit(post, text, stage, poster)

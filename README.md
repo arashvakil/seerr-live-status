@@ -33,6 +33,7 @@ This is an independent project, not affiliated with Seerr.
 | 🔎 Nothing to download yet | No release after 10 minutes. It keeps watching |
 | 🚧 Not out yet | With the home release date, or "Still in theaters" |
 | ⏸️ It's out, but Radarr isn't looking for it yet | Radarr's data can lag a day or more on new titles, and it does not search until it has a release date. Pick a version with Radarr's interactive search to get it sooner |
+| 🤞 Holding out for a better one | A release was found, but a delay profile in Radarr or Sonarr holds it back. Shows about when the download starts |
 | ⏳ Next in line to download | Waiting in the download queue |
 | ⬇️ ▰▰▰▰▰▱▱▱▱▱ 58% | Downloading |
 | 🐢 The download is stuck | No sources, usually a torrent |

@@ -21,6 +21,7 @@ class FakeApi:
     def __init__(self):
         self.telegram = {'token': 't', 'chat': '-1001', 'thread': None}
         self.discord, self.problems = None, []
+        self.admin_telegram = self.admin_discord = None
         self.plex_token, self.media_server, self.has_sab = 'x', 'Plex', True
         self.servers = {'movie': {1: {'name': 'radarr', 'is4k': False, 'default': True}},
                         'tv': {1: {'name': 'sonarr', 'is4k': False, 'default': True}}}
@@ -69,7 +70,7 @@ class FakeApi:
             return {'Metadata': self.leaves}
         return {'Metadata': [{'ratingKey': '55', 'Guid': [{'id': 'tmdb://5'}]}] if self.on_plex else []}
 
-    def send(self, method, **body):
+    def send(self, method, token, **body):
         if self.fail:
             error, self.fail = self.fail, None
             raise error
@@ -192,6 +193,177 @@ class EngineCase(unittest.TestCase):
         alerts = [b for m, b in self.api.sent if m == 'sendMessage']
         self.assertEqual(len(alerts), 1)
         self.assertTrue(any('Matched by ID' in t for t in self.api.texts()))
+
+    ADMIN = {'token': 't', 'chat': '900', 'thread': None}
+
+    def to_admin(self):
+        return [b['text'] for m, b in self.api.sent if b['chat_id'] == '900' and m == 'sendMessage']
+
+    def to_group(self):
+        return [b.get('caption') or b.get('text') for _, b in self.api.sent if b['chat_id'] != '900']
+
+    def test_admin_chat_gets_a_blocked_import_and_the_group_does_not(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1)
+        self.step()
+        self.api.queue = [self.record('importBlocked', status='completed', statusMessages=[{'messages': ['No files in /data/<x>']}], title='Tom.and.Jerry.1080p')]
+        for _ in range(10):
+            self.step(60)
+        self.assertEqual(self.to_admin(), ['⚠️ <b>Tom &amp; Jerry</b> is downloaded, but someone needs to add it to the library by hand\n\nTom.and.Jerry.1080p\nNo files in /data/&lt;x&gt;'])
+        self.assertIn('🔧 Waiting on the server owner', self.to_group()[-1])
+        self.assertNotIn('/data', ''.join(self.to_group()))
+        self.assertNotIn('⚠️', ''.join(self.to_group()))
+        self.assertEqual([m for m, b in self.api.sent if m.startswith('send') and b['chat_id'] != '900'], ['sendPhoto'])
+        self.api.queue, self.api.movie['hasFile'], self.api.on_plex = [], True, True
+        self.step(60)
+        self.assertIn('is ready on Plex', self.to_group()[-1])   # good news still goes to everyone
+        self.assertEqual(len(self.to_admin()), 1)
+
+    def test_admin_chat_gets_a_request_that_could_not_be_sent(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1, status=4)
+        self.step()
+        self.step(60)
+        self.assertEqual(len(self.to_admin()), 1)
+        self.assertIn('could not be sent', self.to_admin()[0])
+        self.assertEqual(len(self.to_group()), 1)
+        self.assertIn('Waiting on the server owner', self.to_group()[0])
+        self.assertNotIn('Could not be sent', self.to_group()[0])
+
+    def test_admin_message_is_retried_after_a_failure_and_a_restart(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1)
+        self.step()
+        self.api.requests[1]['status'] = 4
+        real, self.api.send = self.api.send, lambda method, token, **body: (_ for _ in ()).throw(ls.ApiError('telegram', 403)) if body['chat_id'] == '900' else real(method, token, **body)
+        self.assertFalse(self.step())
+        self.assertIn('Waiting on the server owner', self.to_group()[-1])
+        self.assertEqual(self.to_admin(), [])
+        self.api.send = real
+        self.engine = self.make()
+        self.step(60)
+        self.engine = self.make()
+        self.step(60)
+        self.assertEqual(len(self.to_admin()), 1)
+
+    def test_unreachable_admin_chat_is_unhealthy_and_named_in_the_log(self):
+        self.api.admin_telegram, logged = self.ADMIN, []
+        self.engine.log = logged.append
+        self.api.add(1, status=4)
+        real = self.api.send
+        def send(method, token, **body):
+            if body['chat_id'] == '900':
+                raise ls.ApiError('telegram', 400, 'Bad Request: chat not found')
+            return real(method, token, **body)
+        self.api.send = send
+        self.assertFalse(self.step())
+        self.assertIn('ADMIN_TELEGRAM_CHAT_ID', ''.join(logged))
+
+    def test_removed_card_does_not_reveal_the_problem(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1, status=4)
+        self.step()
+        self.api.requests.clear()
+        self.step(60)
+        self.assertIn('This request was removed', self.to_group()[-1])
+        self.assertNotIn('Could not be sent', self.to_group()[-1])
+
+    def test_admin_hears_when_a_retried_request_fails_again(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1, status=4)
+        self.step()
+        self.api.requests[1]['status'] = 2
+        self.step(60)
+        self.assertIn('Looking for a good version', self.to_group()[-1])
+        self.api.requests[1]['status'] = 4
+        self.step(60)
+        self.assertEqual(len(self.to_admin()), 2)
+
+    def stuck(self, i, state='importBlocked', **extra):
+        return {'id': i, 'episodeId': 100 + i, 'downloadId': f'n{i}', 'size': GB, 'sizeleft': 0, 'status': 'completed', 'title': f'A.Show.S01E0{i}',
+                'trackedDownloadState': state, 'statusMessages': [{'messages': ['Same reason']}], **extra}
+
+    def admin_season(self, *queue):
+        self.api.admin_telegram, self.api.queue = self.ADMIN, list(queue)
+        self.start_season([self.air(n, -3) for n in (1, 2, 3)])
+        for _ in range(5):
+            self.step(60)
+
+    def test_admin_hears_about_each_stuck_episode_once(self):
+        self.admin_season(self.stuck(1), self.stuck(2))
+        self.assertEqual([t.splitlines()[2] for t in self.to_admin()], ['A.Show.S01E01', 'A.Show.S01E02'])
+        self.api.queue.pop(0)
+        for _ in range(5):
+            self.step(60)
+        self.assertEqual(len(self.to_admin()), 2)
+
+    def test_admin_hears_about_a_stuck_episode_while_others_download(self):
+        moving = self.stuck(2, 'downloading', status='downloading', sizeleft=GB // 2)
+        self.admin_season(self.stuck(1), moving)
+        self.assertEqual(len(self.to_admin()), 1)
+        self.assertIn('50%', self.to_group()[-1])
+        self.assertNotIn('Same reason', ''.join(self.to_group()))
+
+    def test_a_radarr_restart_does_not_repeat_the_admin_message(self):
+        self.admin_season(self.stuck(1))
+        for _ in range(3):
+            self.api.down = {('tv', 1)}
+            self.step(60)
+            self.api.down = set()
+            queue, self.api.queue = self.api.queue, []
+            self.step(60)
+            self.api.queue = queue
+            for _ in range(5):
+                self.step(60)
+        self.assertEqual(len(self.to_admin()), 1)
+
+    def test_admin_hears_about_a_later_episode_after_the_card_closed(self):
+        self.api.admin_telegram = self.ADMIN
+        self.start_season([self.air(1, -1, True), self.air(2, 1), self.air(3, 8, finale='season')])
+        self.assertEqual(self.engine.state['cards'], {})
+        self.now += 2 * self.DAY
+        self.api.queue, group = [self.stuck(2)], len(self.to_group())
+        for _ in range(5):
+            self.step(ls.SEASON_POLL_SECONDS)
+        self.assertEqual([t.splitlines()[2] for t in self.to_admin()], ['A.Show.S01E02'])
+        self.assertEqual(len(self.to_group()), group)
+
+    def test_a_new_admin_chat_hears_what_is_still_open(self):
+        self.admin_season(self.stuck(1))
+        self.api.admin_telegram = {**self.ADMIN, 'chat': '901'}
+        self.step(60)
+        self.step(60)
+        self.assertEqual([b['chat_id'] for _, b in self.api.sent if b['chat_id'] in ('900', '901')], ['900', '901'])
+
+    def test_stuck_duplicate_of_a_finished_movie_is_not_reported(self):
+        self.api.admin_telegram, self.api.movie['hasFile'] = self.ADMIN, True
+        self.api.queue = [self.record('importBlocked', status='completed')]
+        self.api.add(1)
+        for _ in range(6):
+            self.step(60)
+        self.assertEqual(self.to_admin(), [])
+
+    def test_admin_settings(self):
+        original = ls.read_json
+        self.addCleanup(setattr, ls, 'read_json', original)
+        hook = 'https://discord.com/api/webhooks/42/tok-en'
+        saved = {'telegram': {'options': {'botAPI': 't', 'chatId': '-1', 'messageThreadId': '9'}}, 'discord': {'options': {'webhookUrl': hook}}}
+        ls.read_json = lambda service, url, headers: saved.get(url.rsplit('/', 1)[1], {})
+
+        def load(**env):
+            services = ls.Services({'SEERR_URL': 'http://s', 'SEERR_API_KEY': 'k', **env})
+            services.load_channels()
+            telegram, discord = services.admin_telegram, services.admin_discord
+            return telegram and (telegram['token'], telegram['chat'], telegram['thread']), discord and (discord['id'], discord['thread']), len(services.problems)
+        self.assertEqual(load(), (None, None, 0))
+        self.assertEqual(load(ADMIN_TELEGRAM_CHAT_ID='5'), (('t', '5', None), None, 0))   # not the shared chat's topic
+        self.assertEqual(load(ADMIN_TELEGRAM_THREAD_ID='3'), (('t', '-1', 3), None, 0))
+        self.assertEqual(load(ADMIN_TELEGRAM_CHAT_ID='5', CHANNELS='discord'), (('t', '5', None), None, 0))
+        self.assertEqual(load(ADMIN_DISCORD_WEBHOOK_URL=hook + '?thread_id=8', DISCORD_THREAD_ID='6'), (None, ('42', '8'), 0))
+        for env in ({'ADMIN_TELEGRAM_THREAD_ID': '3', 'CHANNELS': 'discord'}, {'ADMIN_TELEGRAM_CHAT_ID': '5', 'ADMIN_TELEGRAM_THREAD_ID': 'x'},
+                    {'ADMIN_DISCORD_WEBHOOK_URL': 'https://discord.com/nope'}):
+            with self.assertRaisesRegex(ls.SettingsError, 'ADMIN_'):   # never fall back to the shared chat
+                load(**env)
 
     def test_season_card_counts_episodes_and_ignores_other_seasons(self):
         aired, future = '2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z'
@@ -756,6 +928,28 @@ class DiscordCase(EngineCase):
         flags = [body.get('flags') for method, _, _, body in self.hub.calls if method == 'POST']
         self.assertEqual(flags, [ls.SILENT, None, None])
 
+    def test_admin_webhook_gets_the_problem_and_both_groups_do_not(self):
+        self.api.admin_discord = {**self.api.discord, 'thread': '555'}
+        self.api.add(1, status=4)
+        self.step()
+        self.step(60)
+        posts = [(query.get('thread_id'), body) for method, _, query, body in self.hub.calls if method == 'POST']
+        self.assertEqual([thread for thread, _ in posts], [None, '555'])
+        self.assertIn('Waiting on the server owner', posts[0][1]['embeds'][0]['description'])
+        self.assertIn('could not be sent', posts[1][1]['content'])
+        self.assertEqual(len(self.api.sent), 1)
+
+    def test_refused_admin_webhook_is_unhealthy(self):
+        self.api.telegram, self.api.admin_discord = None, {**self.api.discord, 'thread': 'x'}
+        real = self.api.send_discord
+        def send(url, method, path='', query=None, body=None):
+            if (query or {}).get('thread_id') == 'x':
+                raise ls.ApiError('discord', 400, reason=50035)
+            return real(url, method, path, query, body)
+        self.api.send_discord = send
+        self.api.add(1, status=4)
+        self.assertFalse(self.step())
+
     def test_discord_failure_does_not_stop_telegram(self):
         self.api.add(1)
         self.connect(id='13')   # a webhook someone deleted
@@ -865,6 +1059,13 @@ class DiscordCase(EngineCase):
     def test_demo_cleans_up_both_channels(self):
         ls.demo(self.engine, 0)
         self.assertEqual((self.hub.messages, self.api.sent[-1][0]), ({}, 'deleteMessage'))
+
+    def test_demo_checks_the_admin_chat_and_cleans_up(self):
+        self.api.admin_telegram, self.api.admin_discord = self.ADMIN, {**self.api.discord, 'thread': '555'}
+        ls.demo(self.engine, 0)
+        self.assertIn('TEST: admin chat', self.to_admin()[0])
+        self.assertEqual([b['chat_id'] for m, b in self.api.sent if m == 'deleteMessage'], ['-1001', '900'])
+        self.assertEqual(self.hub.messages, {})
 
 
 if __name__ == '__main__':

@@ -46,6 +46,7 @@ WAITING = {'searching', 'no_release', 'unreleased', 'held', 'delayed'}
 HOME_RELEASES = (4, 5, 6)       # TMDB release types: digital, physical, TV
 ACTIVE = {'queued', 'paused', 'stalled', 'downloading', 'unpacking', 'importing', 'library', 'retrying'}
 CLOSED = {'ready', 'airing', 'declined', 'removed'}   # 'airing' is ready so far, with episodes to come
+NEEDS_ADMIN = ('blocked', 'not_sent')   # only whoever runs the server can fix these
 FINALES = ('season', 'series')  # Sonarr also marks midseason finales
 
 POSTER = 'https://image.tmdb.org/t/p/w500'
@@ -273,7 +274,9 @@ def render(stage, facts):
         lines.append(' · '.join(context))
     lines.append('')
 
-    history = facts.get('history') or []
+    history, private = facts.get('history') or [], facts.get('admin_chat')
+    if private:
+        history = [entry for entry in history if entry[0] != 'not_sent']
     if history:
         times = [entry[1] for entry in history]
         spread = max(times) - min(times) > 72000   # several days: a time alone would mislead
@@ -320,8 +323,10 @@ def render(stage, facts):
             lines.append(f"🎉 Enjoy! That took {duration(history[-1][1] - history[0][1])}.")
         else:
             lines.append(f'🎉 Ready on {server}. Enjoy!')
+    elif private and stage in NEEDS_ADMIN:
+        lines.append('🔧 Waiting on the server owner')
     else:
-        problem = next((d['problem'] for d in facts.get('downloads') or [] if d['problem']), '')
+        problem = problem_text(facts)
         lines.append({
             'searching': '🔎 Looking for a good version',
             'no_release': "🔎 Nothing to download yet\n🔔 I'll keep looking",
@@ -346,6 +351,21 @@ def render(stage, facts):
     if stage not in CLOSED:
         lines += ['', '🔄 <i>This message updates live</i>']
     return '\n'.join(lines)
+
+
+def problem_text(facts):
+    return next((d['problem'] for d in facts.get('downloads') or [] if d['problem']), '')
+
+
+def admin_messages(stage, facts):
+    """What an admin has to fix, as {id: message}. Each stuck download counts, even while others are moving."""
+    if stage == 'not_sent':
+        return {'not_sent': announcement('not_sent', facts)}
+    if facts.get('total') and facts.get('have', 0) >= facts['total']:
+        return {}   # only a duplicate is stuck
+    clean = lambda text: html.escape(str(text or '')[:400], quote=False)
+    return {d['id']: '\n'.join(line for line in (announcement('blocked', facts) + '\n', clean(d.get('release')), clean(d['problem'])) if line)
+            for d in facts.get('downloads') or [] if d['phase'] == 'blocked'}
 
 
 def announcement(stage, facts):
@@ -479,7 +499,30 @@ class Services:
                 problems.append(str(error))
         if not telegram and not discord:
             raise SettingsError('; '.join(problems) or 'neither Telegram nor Discord is set up: add one in Seerr or the environment')
+        self.admin_telegram, self.admin_discord = self.admin_settings(telegram)
         self.telegram, self.discord, self.problems = telegram, discord, problems
+
+    def admin_settings(self, telegram):
+        """Where problems go when the shared chat should not see them. Uses the same Telegram bot.
+
+        A mistake here stops the bot: carrying on would show those problems to everyone."""
+        admin_telegram = admin_discord = None
+        chat, thread = self.env.get('ADMIN_TELEGRAM_CHAT_ID'), self.env.get('ADMIN_TELEGRAM_THREAD_ID')
+        if chat or thread:   # a thread alone means a topic in the shared chat
+            chat = chat or telegram and telegram['chat']
+            token = (telegram or {}).get('token') or self.env.get('TELEGRAM_BOT_TOKEN') or (
+                self.seerr('settings/notifications/telegram').get('options') or {}).get('botAPI')
+            if not token or not chat:
+                raise SettingsError('the admin Telegram chat needs a bot token and ADMIN_TELEGRAM_CHAT_ID')
+            if thread and not thread.isdigit():
+                raise SettingsError('ADMIN_TELEGRAM_THREAD_ID should be a number')
+            admin_telegram = {'token': token, 'chat': str(chat), 'thread': int(thread) if thread else None}
+        if self.env.get('ADMIN_DISCORD_WEBHOOK_URL'):
+            try:
+                admin_discord = self.webhook(self.env['ADMIN_DISCORD_WEBHOOK_URL'], self.env.get('ADMIN_DISCORD_THREAD_ID'))
+            except SettingsError as error:
+                raise SettingsError(f'ADMIN_DISCORD_WEBHOOK_URL: {error}') from None
+        return admin_telegram, admin_discord
 
     def telegram_settings(self):
         saved = self.seerr('settings/notifications/telegram').get('options') or {}
@@ -496,12 +539,14 @@ class Services:
         url = own or saved.get('webhookUrl')
         if not url:
             return None
+        return self.webhook(url, self.env.get('DISCORD_THREAD_ID') or saved.get('webhookThreadId'), saved)
+
+    def webhook(self, url, thread, saved={}):
         parts = urllib.parse.urlsplit(url.strip())
         match = re.fullmatch(r'/api(?:/v\d+)?/webhooks/(\d+)/([\w-]+)/?', parts.path)
         if not match:
             raise SettingsError('the Discord webhook URL should look like https://discord.com/api/webhooks/<number>/<token>')
-        thread = (self.env.get('DISCORD_THREAD_ID') or saved.get('webhookThreadId')
-                  or urllib.parse.parse_qs(parts.query).get('thread_id', [None])[0])
+        thread = thread or urllib.parse.parse_qs(parts.query).get('thread_id', [None])[0]
         return {'url': f'{parts.scheme}://{parts.netloc}/api/v10/webhooks/{match[1]}/{match[2]}', 'id': match[1],
                 'thread': str(thread) if thread else None, 'name': saved.get('botUsername') or None, 'avatar': saved.get('botAvatarUrl') or None}
 
@@ -533,14 +578,14 @@ class Services:
         return read_json('plex', f'{self.plex_url}{path}?{urllib.parse.urlencode(query)}',
                          {'X-Plex-Token': self.plex_token}).get('MediaContainer', {})
 
-    def send(self, method, **body):
+    def send(self, method, token, **body):
         body = {k: v for k, v in body.items() if v is not None}
-        return http_json('telegram', f"https://api.telegram.org/bot{self.telegram['token']}/{method}", body=body, timeout=30)['result']
+        return http_json('telegram', f"https://api.telegram.org/bot{token}/{method}", body=body, timeout=30)['result']
 
-    def send_discord(self, method, path='', query=None, body=None):
+    def send_discord(self, url, method, path='', query=None, body=None):
         query = urllib.parse.urlencode({k: v for k, v in (query or {}).items() if v is not None})
         # Discord refuses Python's default user agent.
-        return http_json('discord', f"{self.discord['url']}{path}{'?' + query if query else ''}", {'User-Agent': DISCORD_AGENT},
+        return http_json('discord', f"{url}{path}{'?' + query if query else ''}", {'User-Agent': DISCORD_AGENT},
                          body=body and {k: v for k, v in body.items() if v is not None}, timeout=30, method=method)
 
 
@@ -550,9 +595,16 @@ class Channel:
     """Where cards go. A `post` is what one channel remembers about its copy of a card."""
     per_minute = 0
 
-    def __init__(self, api, clock):
-        self.api, self.clock = api, clock
+    def __init__(self, api, clock, setting):
+        self.api, self.clock, self.setting = api, clock, setting
         self.calls, self.blocked_until = deque(), 0
+
+    @property
+    def settings(self):
+        return getattr(self.api, self.setting)
+
+    def address(self):
+        return f"{self.settings.get('chat') or self.settings.get('id')}/{self.settings['thread'] or ''}"
 
     def allowance(self):
         now = self.clock()
@@ -574,7 +626,17 @@ class Telegram(Channel):
     per_minute = TELEGRAM_PER_MINUTE
 
     def target(self):
-        return {'chat_id': self.api.telegram['chat'], 'message_thread_id': self.api.telegram['thread'] or None, 'parse_mode': 'HTML'}
+        return {'chat_id': self.settings['chat'], 'message_thread_id': self.settings['thread'] or None, 'parse_mode': 'HTML'}
+
+    def send(self, method, **body):
+        try:
+            return self.call(self.api.send, method, self.settings['token'], **body)
+        except ApiError as error:
+            if self.setting == 'admin_telegram' and method == 'sendMessage' and error.code in (400, 403):
+                # Not about one title: every problem would be lost, so this must count as lost access.
+                raise SettingsError('telegram cannot write to the admin chat: check ADMIN_TELEGRAM_CHAT_ID and '
+                                    'ADMIN_TELEGRAM_THREAD_ID, and for a private chat send the bot a message first') from None
+            raise
 
     def can_edit(self, post):
         return True
@@ -583,22 +645,22 @@ class Telegram(Channel):
         message, quiet = None, {'disable_notification': True} if silent else {}
         if poster:
             try:
-                message = self.call(self.api.send, 'sendPhoto', **self.target(), **quiet, caption=text, photo=POSTER + poster)
+                message = self.send('sendPhoto', **self.target(), **quiet, caption=text, photo=POSTER + poster)
             except ApiError as error:
                 if error.code != 400:
                     raise
         photo = message is not None
         if not message:
-            message = self.call(self.api.send, 'sendMessage', **self.target(), **quiet, text=text)
-        post.update(message=message['message_id'], chat=self.api.telegram['chat'], photo=photo, posted=self.clock())
+            message = self.send('sendMessage', **self.target(), **quiet, text=text)
+        post.update(message=message['message_id'], chat=self.settings['chat'], photo=photo, posted=self.clock())
 
     def edit(self, post, text, stage, poster):
         body = {'chat_id': post['chat'], 'message_id': post['message'], 'parse_mode': 'HTML'}
         try:
             if post['photo']:
-                self.call(self.api.send, 'editMessageCaption', **body, caption=text)
+                self.send('editMessageCaption', **body, caption=text)
             else:
-                self.call(self.api.send, 'editMessageText', **body, text=text)
+                self.send('editMessageText', **body, text=text)
         except ApiError as error:
             if error.code != 400:
                 raise
@@ -607,10 +669,10 @@ class Telegram(Channel):
 
     def announce(self, post, text):
         reply = {'reply_parameters': {'message_id': post['message'], 'allow_sending_without_reply': True}} if post.get('message') else {}
-        self.call(self.api.send, 'sendMessage', **self.target(), text=text, **reply)
+        self.send('sendMessage', **self.target(), text=text, **reply)
 
     def delete(self, post):
-        self.call(self.api.send, 'deleteMessage', chat_id=post['chat'], message_id=post['message'])
+        self.send('deleteMessage', chat_id=post['chat'], message_id=post['message'])
 
 
 class Discord(Channel):
@@ -619,7 +681,7 @@ class Discord(Channel):
 
     def request(self, method, path='', query=None, body=None):
         try:
-            return self.call(self.api.send_discord, method, path, query, body)
+            return self.call(self.api.send_discord, self.settings['url'], method, path, query, body)
         except ApiError as error:
             if error.reason in (10015, 50027):
                 raise SettingsError('discord says this webhook does not exist: check its URL') from None
@@ -630,7 +692,7 @@ class Discord(Channel):
             raise
 
     def can_edit(self, post):
-        return post['chat'] == self.api.discord['id']   # only the webhook that posted a message can edit it
+        return post['chat'] == self.settings['id']   # only the webhook that posted a message can edit it
 
     def embed(self, text, stage, poster):
         title, _, rest = text.partition('\n')
@@ -640,14 +702,14 @@ class Discord(Channel):
                 'allowed_mentions': {'parse': []}}
 
     def send(self, silent=False, **body):
-        settings = self.api.discord
+        settings = self.settings
         return self.request('POST', '', {'wait': 'true', 'thread_id': settings['thread']},
                             {**body, 'username': settings['name'], 'avatar_url': settings['avatar'], 'flags': SILENT if silent else None})
 
     def post(self, post, text, stage, poster, silent=False):
         message = self.send(silent, **self.embed(text, stage, poster))
-        post.update(message=message['id'], chat=self.api.discord['id'], channel=message['channel_id'],
-                    thread=self.api.discord['thread'], posted=self.clock())
+        post.update(message=message['id'], chat=self.settings['id'], channel=message['channel_id'],
+                    thread=self.settings['thread'], posted=self.clock())
 
     def edit(self, post, text, stage, poster):
         try:
@@ -668,8 +730,8 @@ class Discord(Channel):
         text = discord_text(text)
         if post.get('message') and not post.get('gone'):
             try:
-                if not self.guild or self.guild[0] != self.api.discord['id']:
-                    self.guild = (self.api.discord['id'], self.request('GET')['guild_id'])
+                if not self.guild or self.guild[0] != self.settings['id']:
+                    self.guild = (self.settings['id'], self.request('GET')['guild_id'])
                 text += f"\nhttps://discord.com/channels/{self.guild[1]}/{post['channel']}/{post['message']}"
             except (ApiError, KeyError, TypeError):
                 pass   # the link is a nicety
@@ -689,7 +751,8 @@ class Engine:
     def __init__(self, services, state_path, clock=time.time, log=print, show_requester=True):
         self.show_requester = show_requester
         self.api, self.path, self.clock, self.log = services, Path(state_path), clock, log
-        self.all_channels = {'telegram': Telegram(services, clock), 'discord': Discord(services, clock)}
+        self.all_channels = {'telegram': Telegram(services, clock, 'telegram'), 'discord': Discord(services, clock, 'discord')}
+        self.admin_channels = {'telegram': Telegram(services, clock, 'admin_telegram'), 'discord': Discord(services, clock, 'admin_discord')}
         try:
             self.state = json.loads(self.path.read_text(encoding='utf-8'))
         except FileNotFoundError:
@@ -758,7 +821,7 @@ class Engine:
             since = self.state.get('problems', {}).get(key, now)
             if key in found:   # a season pack is one download listed once per episode
                 continue
-            found[key] = download_state(record, snap['slots'].get(key), snap['history'].get(key), now - since)
+            found[key] = {**download_state(record, snap['slots'].get(key), snap['history'].get(key), now - since), 'id': key, 'release': record.get('title')}
         for grab in grabs:
             key = grab.get('downloadId')
             slot, past = snap['slots'].get(key), snap['history'].get(key)
@@ -781,7 +844,7 @@ class Engine:
         self.details(card, request)
         now, kind, media = self.clock(), request['type'], request['media']
         suffix = '4k' if request.get('is4k') else ''
-        facts = {'now': now, 'server': self.api.media_server, 'is4k': bool(suffix), 'title': card['title'], 'year': card['year'], 'kind': kind, 'request_status': request['status'],
+        facts = {'now': now, 'admin_chat': bool(self.admins()), 'server': self.api.media_server, 'is4k': bool(suffix), 'title': card['title'], 'year': card['year'], 'kind': kind, 'request_status': request['status'],
                  'requested_by': (request.get('requestedBy') or {}).get('displayName') if self.show_requester else None, 'speed_kb': snap['speed_kb'],
                  'requested_at': parse_time(request.get('createdAt')), 'waiting_seconds': now - card['since'], 'have': 0, 'total': 0, 'downloads': [],
                  'seerr_available': request['status'] == 5 or (kind == 'movie' and media.get('status' + suffix) == 5)}
@@ -932,7 +995,10 @@ class Engine:
     # -- publishing
 
     def channels(self):
-        return {name: channel for name, channel in self.all_channels.items() if getattr(self.api, name)}
+        return {name: channel for name, channel in self.all_channels.items() if channel.settings}
+
+    def admins(self):
+        return {name: channel for name, channel in self.admin_channels.items() if channel.settings}
 
     def welcome_channels(self):
         """A channel added later stays quiet about open requests until they move."""
@@ -956,7 +1022,7 @@ class Engine:
                 card.pop('started_at', None)
         if stage == 'unreleased':
             card['waited'] = True
-        facts.update(history=history, waited=card.get('waited'))
+        facts.update(history=history, waited=card.get('waited'), admin_chat=bool(self.admins()))
         text = render(stage, facts)
         if card.get('quiet'):
             card.setdefault('first_stage', stage)
@@ -976,6 +1042,7 @@ class Engine:
             except ApiError as error:   # one broken channel must not stop the other
                 behind += 1
                 errors.append(error)
+        errors += self.tell_admins(card, stage, facts)
         if stage in CLOSED:
             card.setdefault('closing', now)
             if not behind or behind < len(active) and now - card['closing'] > GIVE_UP_SECONDS:
@@ -987,6 +1054,29 @@ class Engine:
             for error in errors[1:]:
                 self.log(f'request {key}: {error}')
             raise errors[0]
+
+    def tell_admins(self, card, stage, facts):
+        """Send each problem once to each admin chat. Returns the errors; those chats are tried again."""
+        errors, messages = [], admin_messages(stage, facts)
+        for name, channel in self.admins().items():
+            # Kept by chat, so a new admin chat hears what is still open. A stuck download is never
+            # forgotten: a Radarr restart can make it look fine for a while.
+            told = card.setdefault('admins_told', {}).setdefault(f'{name} {channel.address()}', [])
+            if stage != 'not_sent' and 'not_sent' in told:
+                told.remove('not_sent')   # it was retried, so failing again is news
+            for key, message in messages.items():
+                if key in told or channel.allowance() <= 0:
+                    continue
+                try:
+                    channel.announce({}, message)
+                    told.append(key)
+                    self.save()
+                except ApiError as error:   # one broken chat must not stop the other
+                    if error.code == 400:   # not about one title: every problem would be lost
+                        error = SettingsError(f'{name} refused a message to the admin chat: check its ADMIN settings')
+                    errors.append(error)
+                    break
+        return errors
 
     def deliver(self, channel, post, card, stage, facts, text):
         """Bring one channel's copy of a card up to date. False means try again later."""
@@ -1020,7 +1110,7 @@ class Engine:
             self.save()
         if changed and stage in ACTIVE:
             post.pop('announced', None)
-        news = announcement(stage, facts)
+        news = None if facts.get('admin_chat') and stage in NEEDS_ADMIN else announcement(stage, facts)
         if news and post.get('announced') != stage:
             if channel.allowance() <= 0:
                 return False
@@ -1065,6 +1155,9 @@ class Engine:
         if card.get('unsure') and not facts.get('upcoming'):
             return True   # it finished before this version was installed
         card.pop('unsure', None)
+        errors = self.tell_admins(card, classify(facts), facts)   # its card is closed, but a later episode can still get stuck
+        if errors:
+            raise errors[0]
         if not facts.get('complete') or not (facts.get('in_library') or facts['seerr_available']):
             return False
         card.setdefault('completed', self.clock())
@@ -1162,6 +1255,10 @@ def demo(engine, pause):
     posts = {name: {} for name in engine.channels()}
     steps = [('searching', []), ('downloading', [job('downloading', 6500)]), ('downloading', [job('downloading', 2100)]),
              ('unpacking', [job('unpacking', 0)]), ('importing', [job('importing', 0)]), ('ready', [])]
+    admin_posts = {}
+    for name, channel in engine.admins().items():
+        channel.post(admin_posts.setdefault(name, {}), '⚠️ <b>TEST: admin chat</b>\n\nProblems that need your help will arrive here.', 'blocked', None)
+        print(f'admin chat: {name} test message posted', flush=True)
     history, now = [], time.time() - 600
     for stage, downloads in steps:
         facts = {**base, 'downloads': downloads, 'started_at': now - 120, 'requested_at': now}
@@ -1175,6 +1272,8 @@ def demo(engine, pause):
         time.sleep(pause)
     for name, channel in engine.channels().items():
         channel.delete(posts[name])
+    for name, channel in engine.admins().items():
+        channel.delete(admin_posts[name])
     print('test card removed')
 
 

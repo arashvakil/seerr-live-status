@@ -246,6 +246,55 @@ class EngineCase(unittest.TestCase):
         self.step(60)
         self.assertEqual(len(self.to_admin()), 1)
 
+    def test_unreachable_admin_chat_is_unhealthy_and_named_in_the_log(self):
+        self.api.admin_telegram, logged = self.ADMIN, []
+        self.engine.log = logged.append
+        self.api.add(1, status=4)
+        real = self.api.send
+        def send(method, token, **body):
+            if body['chat_id'] == '900':
+                raise ls.ApiError('telegram', 400, 'Bad Request: chat not found')
+            return real(method, token, **body)
+        self.api.send = send
+        self.assertFalse(self.step())
+        self.assertIn('ADMIN_TELEGRAM_CHAT_ID', ''.join(logged))
+
+    def test_removed_card_does_not_reveal_the_problem(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1, status=4)
+        self.step()
+        self.api.requests.clear()
+        self.step(60)
+        self.assertIn('This request was removed', self.to_group()[-1])
+        self.assertNotIn('Could not be sent', self.to_group()[-1])
+
+    def test_admin_hears_when_a_retried_request_fails_again(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1, status=4)
+        self.step()
+        self.api.requests[1]['status'] = 2
+        self.step(60)
+        self.assertIn('Looking for a good version', self.to_group()[-1])
+        self.api.requests[1]['status'] = 4
+        self.step(60)
+        self.assertEqual(len(self.to_admin()), 2)
+
+    def test_admin_hears_about_each_blocked_episode_once(self):
+        self.api.admin_telegram = self.ADMIN
+        blocked = lambda i: {'id': i, 'episodeId': 100 + i, 'downloadId': f'n{i}', 'size': GB, 'sizeleft': 0, 'status': 'completed',
+                             'trackedDownloadState': 'importBlocked', 'statusMessages': [{'messages': [f'Reason {i}']}]}
+        self.api.queue = [blocked(1), blocked(2)]
+        self.start_season([self.air(1, -2), self.air(2, -1)])
+        for _ in range(5):
+            self.step(60)
+        self.assertEqual([t.split()[-1] for t in self.to_admin()], ['1'])
+        self.api.queue.reverse()
+        self.step(60)
+        self.api.queue.reverse()
+        self.step(60)
+        self.step(60)
+        self.assertEqual([t.split()[-1] for t in self.to_admin()], ['1', '2'])
+
     def test_admin_settings(self):
         original = ls.read_json
         self.addCleanup(setattr, ls, 'read_json', original)

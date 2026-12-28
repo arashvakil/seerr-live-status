@@ -619,7 +619,14 @@ class Telegram(Channel):
         return {'chat_id': self.settings['chat'], 'message_thread_id': self.settings['thread'] or None, 'parse_mode': 'HTML'}
 
     def send(self, method, **body):
-        return self.call(self.api.send, method, self.settings['token'], **body)
+        try:
+            return self.call(self.api.send, method, self.settings['token'], **body)
+        except ApiError as error:
+            if self.setting == 'admin_telegram' and method == 'sendMessage' and error.code in (400, 403):
+                # Not about one title: every problem would be lost, so this must count as lost access.
+                raise SettingsError('telegram cannot write to the admin chat: check ADMIN_TELEGRAM_CHAT_ID and '
+                                    'ADMIN_TELEGRAM_THREAD_ID, and for a private chat send the bot a message first') from None
+            raise
 
     def can_edit(self, post):
         return True
@@ -1005,7 +1012,7 @@ class Engine:
                 card.pop('started_at', None)
         if stage == 'unreleased':
             card['waited'] = True
-        facts.update(history=history, waited=card.get('waited'))
+        facts.update(history=history, waited=card.get('waited'), admin_chat=bool(self.admins()))
         text = render(stage, facts)
         if card.get('quiet'):
             card.setdefault('first_stage', stage)
@@ -1039,19 +1046,18 @@ class Engine:
             raise errors[0]
 
     def tell_admins(self, card, stage, facts):
-        """Send a problem once to each admin chat. Returns the errors; those chats are tried again."""
-        if stage in ACTIVE:
-            card.pop('admins_told', None)   # moving again, so a new problem is news
+        """Send each problem once to each admin chat. Returns the errors; those chats are tried again."""
         if stage not in NEEDS_ADMIN:
+            card.pop('admins_told', None)   # if it fails again, that is news
             return []
-        errors = []
+        errors, message = [], admin_message(stage, facts)
         for name, channel in self.admins().items():
-            told = card.setdefault('admins_told', {})
-            if told.get(name) == stage or channel.allowance() <= 0:
+            told = card.setdefault('admins_told', {}).setdefault(name, [])
+            if message in told or channel.allowance() <= 0:   # another episode can be stuck for another reason
                 continue
             try:
-                channel.announce({}, admin_message(stage, facts))
-                told[name] = stage
+                channel.announce({}, message)
+                told.append(message)
                 self.save()
             except ApiError as error:   # one broken chat must not stop the other
                 errors.append(error)

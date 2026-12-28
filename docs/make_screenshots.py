@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild docs/cards.png, docs/discord.png and docs/live.gif from the bot's real card text.
+"""Rebuild docs/cards.png, docs/discord.png, docs/admin.png and docs/live.gif from the bot's real card text.
 
 Needs Google Chrome (set CHROME if it is not in the macOS default place) and ffmpeg.
 The films are invented and the posters are drawn here, so nothing is borrowed.
@@ -83,10 +83,10 @@ def message(poster, stage, text, minutes, news=''):
             f'<div class="embed" style="border-left-color:#{ls.discord_color(stage):06x}"><div class="words"><h4>{title}</h4>{lines}</div>{poster}</div>{news}</div></div>')
 
 
-def phone(content, minutes):
+def phone(content, minutes, name='Movie Night', about='6 subscribers'):
     clock = ls.when(START + minutes * 60, False).split(' ')[0]
     return (f'<div class="phone"><div class="top"><span>{clock}</span><div class="isle"></div><span>87%</span></div>'
-            f'<div class="name">Movie Night<small>6 subscribers</small></div>{content}</div>')
+            f'<div class="name">{name}<small>{about}</small></div>{content}</div>')
 
 
 def shoot(body, target, width, height, scale=2):
@@ -127,6 +127,12 @@ def main():
     ready = card('ready', {**FILM, 'downloads': []}, 7, [('downloading', 1, {'downloads': [job('downloading', 8000)]}), ('unpacking', 5, {'downloads': [job('unpacking', 0)]})])
     chat = message(SPACE, 'downloading', tv, 0) + message(SEA, 'ready', ready, 0, ls.announcement('ready', FILM))
     shoot(f'<div class="discord"><div class="room"><b>#</b>movie-night</div>{chat}</div>', DOCS / 'discord.png', 1040, 820)
+
+    stuck = {**job('blocked', 0), 'id': '1', 'release': 'Harbor.Light.2025.1080p.WEB-DL', 'problem': 'Found matching movie via grab history, but release was matched to movie by ID. Manual Import required.'}
+    before = [('downloading', 1, {'downloads': [job('downloading', 8000)]}), ('importing', 5, {'downloads': [job('importing', 0)]})]
+    shared = card('blocked', {**FILM, 'admin_chat': True, 'downloads': [stuck]}, 9, before)
+    private = ls.admin_messages('blocked', {**FILM, 'downloads': [stuck]})['1'].replace('\n', '<br>')
+    shoot(phone(bubble(SEA, shared, 9), 9) + phone(f'<div class="reply">{private}</div>', 9, 'Seerr', 'bot'), DOCS / 'admin.png', 1000, 960)
 
     frames = [('searching', 0, 0, 1.4)] + [('downloading', 1 + i * .5, 8600 * (1 - p), .55) for i, p in enumerate((.03, .16, .29, .42, .55, .68, .81, .94))]
     frames += [('unpacking', 5, 0, 1.3), ('importing', 6, 0, 1.3), ('library', 6, 0, 1.3), ('ready', 7, 0, 3)]

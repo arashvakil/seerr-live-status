@@ -40,6 +40,7 @@ This is an independent project, not affiliated with Seerr.
 | ❌ That download failed | Stays on the timeline while another version is found |
 | 📦 Unpacking, 📥 Adding it to Plex, 📺 Waiting for Plex | The last steps |
 | ⚠️ Someone needs to add it by hand | The import is blocked. The reason is shown, and a reply is sent |
+| 🔧 Waiting on the server owner | Shown for any problem that needs you when an [admin chat](#admin-chat) is set up |
 | 🍿 Ready on Plex | With how long it took, unless it was requested before its release |
 | 🍿 First 2 episodes on Plex | The season is still airing. With the next air date, and the finale's once Sonarr knows it. A new message says when the season is complete |
 
@@ -95,8 +96,18 @@ Requests that were already open when you install it stay quiet until something h
 | `CHANNELS` | `telegram`, `discord` or `telegram,discord`. If not set: Telegram when it is set up, otherwise Discord |
 | `DISCORD_WEBHOOK_URL`, `DISCORD_THREAD_ID` | Use a different webhook or thread from Seerr's. Setting the URL turns Discord on, unless `CHANNELS` leaves it out |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_THREAD_ID` | Use a different bot, chat or topic from Seerr's |
+| `ADMIN_TELEGRAM_CHAT_ID`, `ADMIN_TELEGRAM_THREAD_ID`, `ADMIN_DISCORD_WEBHOOK_URL`, `ADMIN_DISCORD_THREAD_ID` | Send problems to a separate [admin chat](#admin-chat) |
 | `TZ`, `CLOCK` | Time zone for the times on each card, such as `Europe/London`. UTC if not set. `CLOCK=24` shows 24-hour times |
 | `SHOW_REQUESTER` | Set to `false` to leave names off the cards |
+
+## Admin chat
+
+Some problems can only be fixed by whoever runs the server: a download that has to be added by hand, or a request that could not be sent to Radarr or Sonarr. To keep those out of a shared chat, give them their own place:
+
+- **Telegram:** set `ADMIN_TELEGRAM_CHAT_ID`. For a private chat, send your bot a message first, because Telegram does not let a bot write to you before that. To use a topic in the shared group instead, set only `ADMIN_TELEGRAM_THREAD_ID`.
+- **Discord:** set `ADMIN_DISCORD_WEBHOOK_URL` to a webhook in a private channel.
+
+The admin chat then gets the message with the details, and the shared card only says "Waiting on the server owner". Everything else stays the same. The `--demo` command also posts a test message to the admin chat.
 
 ## Good to know
 

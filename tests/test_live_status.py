@@ -21,6 +21,7 @@ class FakeApi:
     def __init__(self):
         self.telegram = {'token': 't', 'chat': '-1001', 'thread': None}
         self.discord, self.problems = None, []
+        self.admin_telegram = self.admin_discord = None
         self.plex_token, self.media_server, self.has_sab = 'x', 'Plex', True
         self.servers = {'movie': {1: {'name': 'radarr', 'is4k': False, 'default': True}},
                         'tv': {1: {'name': 'sonarr', 'is4k': False, 'default': True}}}
@@ -69,7 +70,7 @@ class FakeApi:
             return {'Metadata': self.leaves}
         return {'Metadata': [{'ratingKey': '55', 'Guid': [{'id': 'tmdb://5'}]}] if self.on_plex else []}
 
-    def send(self, method, **body):
+    def send(self, method, token, **body):
         if self.fail:
             error, self.fail = self.fail, None
             raise error
@@ -192,6 +193,79 @@ class EngineCase(unittest.TestCase):
         alerts = [b for m, b in self.api.sent if m == 'sendMessage']
         self.assertEqual(len(alerts), 1)
         self.assertTrue(any('Matched by ID' in t for t in self.api.texts()))
+
+    ADMIN = {'token': 't', 'chat': '900', 'thread': None}
+
+    def to_admin(self):
+        return [b['text'] for m, b in self.api.sent if b['chat_id'] == '900' and m == 'sendMessage']
+
+    def to_group(self):
+        return [b.get('caption') or b.get('text') for _, b in self.api.sent if b['chat_id'] != '900']
+
+    def test_admin_chat_gets_a_blocked_import_and_the_group_does_not(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1)
+        self.step()
+        self.api.queue = [self.record('importBlocked', status='completed', statusMessages=[{'messages': ['No files in /data/<x>']}])]
+        for _ in range(10):
+            self.step(60)
+        self.assertEqual(self.to_admin(), ['⚠️ <b>Tom &amp; Jerry</b> is downloaded, but someone needs to add it to the library by hand\n\nNo files in /data/&lt;x&gt;'])
+        self.assertIn('🔧 Waiting on the server owner', self.to_group()[-1])
+        self.assertNotIn('/data', ''.join(self.to_group()))
+        self.assertNotIn('⚠️', ''.join(self.to_group()))
+        self.assertEqual([m for m, b in self.api.sent if m.startswith('send') and b['chat_id'] != '900'], ['sendPhoto'])
+        self.api.queue, self.api.movie['hasFile'], self.api.on_plex = [], True, True
+        self.step(60)
+        self.assertIn('is ready on Plex', self.to_group()[-1])   # good news still goes to everyone
+        self.assertEqual(len(self.to_admin()), 1)
+
+    def test_admin_chat_gets_a_request_that_could_not_be_sent(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1, status=4)
+        self.step()
+        self.step(60)
+        self.assertEqual(len(self.to_admin()), 1)
+        self.assertIn('could not be sent', self.to_admin()[0])
+        self.assertEqual(len(self.to_group()), 1)
+        self.assertIn('Waiting on the server owner', self.to_group()[0])
+        self.assertNotIn('Could not be sent', self.to_group()[0])
+
+    def test_admin_message_is_retried_after_a_failure_and_a_restart(self):
+        self.api.admin_telegram = self.ADMIN
+        self.api.add(1)
+        self.step()
+        self.api.requests[1]['status'] = 4
+        real, self.api.send = self.api.send, lambda method, token, **body: (_ for _ in ()).throw(ls.ApiError('telegram', 403)) if body['chat_id'] == '900' else real(method, token, **body)
+        self.assertFalse(self.step())
+        self.assertIn('Waiting on the server owner', self.to_group()[-1])
+        self.assertEqual(self.to_admin(), [])
+        self.api.send = real
+        self.engine = self.make()
+        self.step(60)
+        self.engine = self.make()
+        self.step(60)
+        self.assertEqual(len(self.to_admin()), 1)
+
+    def test_admin_settings(self):
+        original = ls.read_json
+        self.addCleanup(setattr, ls, 'read_json', original)
+        hook = 'https://discord.com/api/webhooks/42/tok-en'
+        saved = {'telegram': {'options': {'botAPI': 't', 'chatId': '-1', 'messageThreadId': '9'}}, 'discord': {'options': {'webhookUrl': hook}}}
+        ls.read_json = lambda service, url, headers: saved.get(url.rsplit('/', 1)[1], {})
+
+        def load(**env):
+            services = ls.Services({'SEERR_URL': 'http://s', 'SEERR_API_KEY': 'k', **env})
+            services.load_channels()
+            telegram, discord = services.admin_telegram, services.admin_discord
+            return telegram and (telegram['token'], telegram['chat'], telegram['thread']), discord and (discord['id'], discord['thread']), len(services.problems)
+        self.assertEqual(load(), (None, None, 0))
+        self.assertEqual(load(ADMIN_TELEGRAM_CHAT_ID='5'), (('t', '5', None), None, 0))   # not the shared chat's topic
+        self.assertEqual(load(ADMIN_TELEGRAM_THREAD_ID='3'), (('t', '-1', 3), None, 0))
+        self.assertEqual(load(ADMIN_TELEGRAM_CHAT_ID='5', CHANNELS='discord'), (('t', '5', None), None, 0))
+        self.assertEqual(load(ADMIN_DISCORD_WEBHOOK_URL=hook + '?thread_id=8', DISCORD_THREAD_ID='6'), (None, ('42', '8'), 0))
+        self.assertEqual(load(ADMIN_TELEGRAM_THREAD_ID='3', CHANNELS='discord'), (None, None, 1))
+        self.assertEqual(load(ADMIN_TELEGRAM_CHAT_ID='5', ADMIN_TELEGRAM_THREAD_ID='x'), (None, None, 1))
+        self.assertEqual(load(ADMIN_DISCORD_WEBHOOK_URL='https://discord.com/nope'), (None, None, 1))
 
     def test_season_card_counts_episodes_and_ignores_other_seasons(self):
         aired, future = '2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z'
@@ -756,6 +830,17 @@ class DiscordCase(EngineCase):
         flags = [body.get('flags') for method, _, _, body in self.hub.calls if method == 'POST']
         self.assertEqual(flags, [ls.SILENT, None, None])
 
+    def test_admin_webhook_gets_the_problem_and_both_groups_do_not(self):
+        self.api.admin_discord = {**self.api.discord, 'thread': '555'}
+        self.api.add(1, status=4)
+        self.step()
+        self.step(60)
+        posts = [(query.get('thread_id'), body) for method, _, query, body in self.hub.calls if method == 'POST']
+        self.assertEqual([thread for thread, _ in posts], [None, '555'])
+        self.assertIn('Waiting on the server owner', posts[0][1]['embeds'][0]['description'])
+        self.assertIn('could not be sent', posts[1][1]['content'])
+        self.assertEqual(len(self.api.sent), 1)
+
     def test_discord_failure_does_not_stop_telegram(self):
         self.api.add(1)
         self.connect(id='13')   # a webhook someone deleted
@@ -865,6 +950,13 @@ class DiscordCase(EngineCase):
     def test_demo_cleans_up_both_channels(self):
         ls.demo(self.engine, 0)
         self.assertEqual((self.hub.messages, self.api.sent[-1][0]), ({}, 'deleteMessage'))
+
+    def test_demo_checks_the_admin_chat_and_cleans_up(self):
+        self.api.admin_telegram, self.api.admin_discord = self.ADMIN, {**self.api.discord, 'thread': '555'}
+        ls.demo(self.engine, 0)
+        self.assertIn('TEST: admin chat', self.to_admin()[0])
+        self.assertEqual([b['chat_id'] for m, b in self.api.sent if m == 'deleteMessage'], ['-1001', '900'])
+        self.assertEqual(self.hub.messages, {})
 
 
 if __name__ == '__main__':
